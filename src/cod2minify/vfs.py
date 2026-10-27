@@ -62,9 +62,30 @@ class FileSystem:
     def __init__(self, archives: list[Path]):
         self.archives = sorted(archives, key=priority)
         self._entries: dict[str, list[Entry]] = {}
+        self._zips: dict[Path, zipfile.ZipFile] = {}
         for archive in self.archives:
             for entry in read_index(archive):
                 self._entries.setdefault(entry.key, []).append(entry)
+
+    def read(self, name: str) -> bytes:
+        """The contents the game would load for this name."""
+        entry = self.resolve(name)
+        if entry is None:
+            raise KeyError(name)
+        z = self._zips.get(entry.archive)
+        if z is None:
+            z = self._zips[entry.archive] = zipfile.ZipFile(entry.archive)
+        return z.read(entry.name)
+
+    def close(self) -> None:
+        for z in self._zips.values():
+            z.close()
+        self._zips.clear()
+
+    def with_prefix(self, prefix: str) -> list[str]:
+        """Resolvable names starting with a prefix, in the casing of the winning entry."""
+        prefix = prefix.lower()
+        return sorted(e[-1].name for k, e in self._entries.items() if k.startswith(prefix))
 
     @classmethod
     def from_directory(cls, directory: Path) -> FileSystem:

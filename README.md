@@ -32,6 +32,20 @@ Show which archive a file resolves to, and which archives it's shadowed in:
 python -m cod2minify resolve "C:\Games\COD2\main" maps/mp/mp_toujane.gsc
 ```
 
+Find every file multiplayer can load, starting from what the game loads on its own (menus, gametypes, weapons, maps, and names the executables use) and following references through maps, scripts, materials, models, effects, weapons and sound aliases:
+
+```
+python -m cod2minify analyze "C:\Games\COD2\main" --out out
+```
+
+This writes:
+
+- `out/used.csv`: every file to keep, with the chain of references that kept it
+- `out/unresolved.csv`: references to files that don't exist
+- `out/errors.csv`: files that couldn't be read
+
+Text formats are read conservatively: every name is tried against every kind of asset it could refer to, and names built at runtime are expanded over teams, maps and gametypes. This keeps a few extra files rather than risk dropping one the game needs.
+
 ## Development
 
 ```
