@@ -52,6 +52,8 @@ python -m cod2minify build "C:\Games\COD2\main" build\main
 
 The build keeps every archive's name and the order of its entries. Files that aren't needed keep their entry in the archive's index, with the same name, CRC and size, but no data, so each archive still describes the same set of files. Archives with nothing needed are left out.
 
+With `--mode trim`, unneeded entries are removed instead. That's slightly smaller, but every archive's index changes, so everyone who plays together (the server included) needs the same build.
+
 ### Custom maps
 
 Pass custom maps (or a mod directory) with `--overlay`, as an `.iwd` file or a directory of them. Overlays take priority over the main directory, and their maps are analyzed along with the stock ones:

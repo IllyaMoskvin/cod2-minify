@@ -5,7 +5,7 @@ import zlib
 from pathlib import Path
 
 import helpers
-from cod2minify.build import build_stub, index_signature
+from cod2minify.build import build_stub, build_trim, index_signature
 
 
 class StubBuildTest(unittest.TestCase):
@@ -47,6 +47,14 @@ class StubBuildTest(unittest.TestCase):
     def test_refuses_to_overwrite_sources(self):
         with self.assertRaises(ValueError):
             build_stub([self.a], self.src, set())
+
+    def test_trim_removes_entries(self):
+        out = Path(self.tmp.name) / "trim"
+        build_trim([self.a, self.b], out, {"keep/me.txt", "keep/too.txt"})
+        with zipfile.ZipFile(out / "iw_00.iwd") as z:
+            self.assertEqual(sorted(z.namelist()), ["keep/me.txt", "keep/too.txt"])
+            self.assertIsNone(z.testzip())
+        self.assertFalse((out / "iw_01.iwd").exists())
 
 
 if __name__ == "__main__":

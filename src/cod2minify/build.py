@@ -36,8 +36,11 @@ def _central_directory(data: bytes) -> tuple[int, int, bytes]:
     return count, offset, data[end + 22:end + 22 + comment_length]
 
 
-def stub_archive(source: Path, dest: Path, keep: set[str]) -> ArchiveReport:
-    """Copy an archive, keeping data only for entries whose lowercase name is in keep."""
+def stub_archive(source: Path, dest: Path, keep: set[str], drop: bool = False) -> ArchiveReport:
+    """Copy an archive, keeping data only for entries whose lowercase name is in keep.
+
+    Entries not kept become stubs, or with drop, are removed entirely.
+    """
     data = source.read_bytes()
     count, offset, comment = _central_directory(data)
     local = bytearray()
@@ -65,6 +68,8 @@ def stub_archive(source: Path, dest: Path, keep: set[str]) -> ArchiveReport:
         if is_dir or name.lower() in keep:
             kept += not is_dir
             local += header + data[header_offset + len(header):header_offset + len(header) + compressed_size]
+        elif drop:
+            continue
         else:
             # Same name, CRC and uncompressed size, no data.
             struct.pack_into("<I", record, 20, 0)
@@ -74,10 +79,44 @@ def stub_archive(source: Path, dest: Path, keep: set[str]) -> ArchiveReport:
 
     if not kept:
         return ArchiveReport(source.name, count, 0, len(data), 0)
-    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, count, count, len(central), len(local), len(comment))
+    entries = central_count(central)
+    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, entries, entries, len(central), len(local), len(comment))
     out = bytes(local + central + eocd + comment)
     dest.write_bytes(out)
     return ArchiveReport(source.name, count, kept, len(data), len(out))
+
+
+def central_count(central: bytes) -> int:
+    """How many records a central directory holds."""
+    count, offset = 0, 0
+    while offset < len(central):
+        name_length, extra_length, comment_length = struct.unpack_from("<HHH", central, offset + 28)
+        offset += 46 + name_length + extra_length + comment_length
+        count += 1
+    return count
+
+
+def build_trim(sources: list[Path], dest: Path, keep: set[str]) -> list[ArchiveReport]:
+    """Like the stub build, but entries that aren't needed are removed entirely.
+
+    Smaller, but every archive's index changes, so the result only works
+    where everyone (the server included) uses the same build.
+    """
+    dest = dest.resolve()
+    if any(s.resolve().parent == dest for s in sources):
+        raise ValueError("refusing to write over the source archives")
+    dest.mkdir(parents=True, exist_ok=True)
+    reports = []
+    for source in sorted(sources):
+        target = dest / source.name
+        report = stub_archive(source, target, keep, drop=True)
+        if report.output_size:
+            with zipfile.ZipFile(target) as z:
+                names = {i.filename.lower() for i in z.infolist() if not i.is_dir()}
+                if z.testzip() is not None or not names <= keep:
+                    raise ValueError(f"{source.name}: trimmed archive is inconsistent")
+        reports.append(report)
+    return reports
 
 
 def index_signature(archive: Path) -> list[tuple[str, int, int]]:
