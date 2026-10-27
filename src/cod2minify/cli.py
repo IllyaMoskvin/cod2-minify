@@ -8,6 +8,7 @@ from pathlib import Path
 
 from cod2minify import report
 from cod2minify.analysis import Analyzer
+from cod2minify.build import build_stub
 from cod2minify.roots import add_stock_roots
 from cod2minify.vfs import FileSystem
 
@@ -51,6 +52,26 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_build(args: argparse.Namespace) -> int:
+    fs = FileSystem.from_directory(args.directory)
+    analyzer = Analyzer(fs)
+    executables = [p for p in (args.directory.parent / n for n in EXECUTABLES) if p.exists()]
+    add_stock_roots(analyzer, executables)
+    result = analyzer.run()
+    keep = set(report.kept_files(fs, result))
+    sources = list(fs.archives)
+    fs.close()
+    reports = build_stub(sources, args.out, keep)
+    mib = 2**20
+    for r in reports:
+        state = f"{r.output_size / mib:8.1f} MiB" if r.output_size else "  left out"
+        print(f"  {r.name:30} {r.kept:6} of {r.entries:6} files  {r.source_size / mib:8.1f} -> {state}")
+    total_in = sum(r.source_size for r in reports)
+    total_out = sum(r.output_size for r in reports)
+    print(f"{total_in / mib:.1f} MiB -> {total_out / mib:.1f} MiB in {args.out}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cod2minify")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -68,6 +89,11 @@ def main(argv: list[str] | None = None) -> int:
     analyze.add_argument("directory", type=Path, help="the game's main directory")
     analyze.add_argument("--out", type=Path, default=Path("out"), help="where to write CSV results")
     analyze.set_defaults(func=cmd_analyze)
+
+    build = sub.add_parser("build", help="write trimmed copies of the archives")
+    build.add_argument("directory", type=Path, help="the game's main directory (read only)")
+    build.add_argument("out", type=Path, help="where to write the trimmed archives")
+    build.set_defaults(func=cmd_build)
 
     args = parser.parse_args(argv)
     return args.func(args)
