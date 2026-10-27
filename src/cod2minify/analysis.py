@@ -169,8 +169,10 @@ class Analyzer:
         elif key.endswith((".gsc", ".gsx")):
             self._gsc(key, data.decode("latin-1"))
         elif key.endswith(".atr"):
+            # Animtrees list blend nodes as well as animations; only animations have files.
             for word in _WORD.findall(_strip_comments(data.decode("latin-1"))):
-                self.add_path("xanim/" + word, key, "animtree")
+                if self._file("xanim/" + word):
+                    self.add("xanim/" + word, key, "animtree")
         elif key.startswith("lights/"):
             self.add_path(f"images/{read_light(data)}.iwi", key, "light falloff")
         elif key.startswith("fonts/"):

@@ -76,7 +76,8 @@ def add_stock_roots(analyzer: Analyzer, executables: list[Path] = ()) -> list[st
         for name in fs.with_prefix(prefix):
             analyzer.add(name, ROOT, f"tree {prefix}")
     for name in ENGINE_FILES:
-        analyzer.add_path(name, ROOT, "engine file")
+        if name in fs:
+            analyzer.add(name, ROOT, "engine file")
     for name in ENGINE_OPAQUE:
         analyzer.keep_only(name, ROOT, "engine file")
     for name in ENGINE_MATERIALS:
