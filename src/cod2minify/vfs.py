@@ -39,6 +39,13 @@ def priority(archive: Path) -> tuple[bool, str]:
     return (not name.startswith("localized_"), name)
 
 
+def archives_in(path: Path) -> list[Path]:
+    """The .iwd archives at a path: the file itself, or those in a directory."""
+    if path.is_file():
+        return [path]
+    return [p for p in path.iterdir() if p.suffix.lower() == ".iwd"]
+
+
 def read_index(archive: Path) -> list[Entry]:
     """Read the entries of an archive's index, skipping directories."""
     with zipfile.ZipFile(archive) as z:
@@ -57,15 +64,24 @@ def read_index(archive: Path) -> list[Entry]:
 
 
 class FileSystem:
-    """Every entry of a set of archives, resolved in priority order."""
+    """Every entry of a set of archives, resolved in priority order.
 
-    def __init__(self, archives: list[Path]):
-        self.archives = sorted(archives, key=priority)
+    Overlay archives (a mod directory, or custom maps) take priority over
+    every base archive, the way a mod directory does over the main one.
+    """
+
+    def __init__(self, archives: list[Path], overlays: list[Path] = ()):
+        self.base = sorted(archives, key=priority)
+        self.overlays = sorted(overlays, key=priority)
+        self.archives = self.base + self.overlays
         self._entries: dict[str, list[Entry]] = {}
         self._zips: dict[Path, zipfile.ZipFile] = {}
         for archive in self.archives:
             for entry in read_index(archive):
                 self._entries.setdefault(entry.key, []).append(entry)
+
+    def is_overlay(self, entry: Entry) -> bool:
+        return entry.archive in self.overlays
 
     def read(self, name: str) -> bytes:
         """The contents the game would load for this name."""
@@ -88,8 +104,9 @@ class FileSystem:
         return sorted(e[-1].name for k, e in self._entries.items() if k.startswith(prefix))
 
     @classmethod
-    def from_directory(cls, directory: Path) -> FileSystem:
-        return cls([p for p in directory.iterdir() if p.suffix.lower() == ".iwd"])
+    def from_directory(cls, directory: Path, overlays: list[Path] = ()) -> FileSystem:
+        """Archives in a directory, plus overlays given as archives or directories of them."""
+        return cls(archives_in(directory), [a for o in overlays for a in archives_in(o)])
 
     def __contains__(self, name: str) -> bool:
         return name.lower() in self._entries

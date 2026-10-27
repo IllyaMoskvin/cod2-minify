@@ -40,6 +40,9 @@ SURFACES = (
     "snow", "water", "wood",
 )
 
+# Editor files that some custom maps ship. The game never loads them.
+EDITOR_ONLY = ("map_source/",)
+
 # Trees that belong to multiplayer as a whole.
 MP_TREES = ("ui_mp/", "maps/mp/gametypes/", "weapons/mp/", "fonts/")
 
@@ -88,7 +91,7 @@ def add_stock_roots(analyzer: Analyzer, executables: list[Path] = ()) -> list[st
     analyzer.domain += maps + [g for g in gametypes if not g.startswith("_")]
     for mapname in maps:
         for name in fs.names():
-            if mapname in name.lower():
+            if mapname in name.lower() and not name.lower().startswith(EDITOR_ONLY):
                 analyzer.add(name, ROOT, f"map {mapname}")
         for row in analyzer.aliases.loaded_on(mapname):
             analyzer.add(ALIAS + row.alias, ROOT, f"loaded on {mapname}")

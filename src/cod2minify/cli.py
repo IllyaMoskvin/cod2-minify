@@ -6,13 +6,22 @@ import argparse
 import sys
 from pathlib import Path
 
-from cod2minify import report
-from cod2minify.analysis import Analyzer
+from cod2minify import overlay, report
+from cod2minify.analysis import Analyzer, Result
 from cod2minify.build import build_stub
 from cod2minify.roots import add_stock_roots
 from cod2minify.vfs import FileSystem
 
 EXECUTABLES = ("CoD2MP_s.exe", "gfx_d3d_mp_x86_s.dll")
+
+
+def analyze(directory: Path, overlays: list[Path] = ()) -> tuple[FileSystem, Result, int]:
+    """Analyze a main directory, optionally with overlays on top."""
+    fs = FileSystem.from_directory(directory, overlays)
+    analyzer = Analyzer(fs)
+    executables = [p for p in (directory.parent / n for n in EXECUTABLES) if p.exists()]
+    maps = add_stock_roots(analyzer, executables)
+    return fs, analyzer.run(), len(maps)
 
 
 def cmd_index(args: argparse.Namespace) -> int:
@@ -39,27 +48,25 @@ def cmd_resolve(args: argparse.Namespace) -> int:
 
 
 def cmd_analyze(args: argparse.Namespace) -> int:
-    fs = FileSystem.from_directory(args.directory)
-    analyzer = Analyzer(fs)
-    executables = [p for p in (args.directory.parent / n for n in EXECUTABLES) if p.exists()]
-    maps = add_stock_roots(analyzer, executables)
-    result = analyzer.run()
+    fs, result, maps = analyze(args.directory, args.overlay)
     report.write(args.out, fs, result)
-    print(f"{len(maps)} maps, {len(executables)} executables scanned")
+    print(f"{maps} maps")
     print(report.summary(fs, result))
+    if args.overlay:
+        base_fs, base, _ = analyze(args.directory)
+        comparison = overlay.compare(fs, result, set(report.kept_files(base_fs, base)), set(base.unresolved))
+        overlay.write(args.out, fs, result, comparison)
+        print(overlay.summary(fs, comparison))
+        base_fs.close()
     print(f"wrote {args.out}")
     fs.close()
     return 0
 
 
 def cmd_build(args: argparse.Namespace) -> int:
-    fs = FileSystem.from_directory(args.directory)
-    analyzer = Analyzer(fs)
-    executables = [p for p in (args.directory.parent / n for n in EXECUTABLES) if p.exists()]
-    add_stock_roots(analyzer, executables)
-    result = analyzer.run()
+    fs, result, _ = analyze(args.directory, args.overlay)
     keep = set(report.kept_files(fs, result))
-    sources = list(fs.archives)
+    sources = list(fs.base)
     fs.close()
     reports = build_stub(sources, args.out, keep)
     mib = 2**20
@@ -69,6 +76,8 @@ def cmd_build(args: argparse.Namespace) -> int:
     total_in = sum(r.source_size for r in reports)
     total_out = sum(r.output_size for r in reports)
     print(f"{total_in / mib:.1f} MiB -> {total_out / mib:.1f} MiB in {args.out}")
+    if args.overlay:
+        print("overlay archives are not modified; ship them as they are")
     return 0
 
 
@@ -85,14 +94,18 @@ def main(argv: list[str] | None = None) -> int:
     resolve.add_argument("name")
     resolve.set_defaults(func=cmd_resolve)
 
-    analyze = sub.add_parser("analyze", help="find every file multiplayer can load")
-    analyze.add_argument("directory", type=Path, help="the game's main directory")
-    analyze.add_argument("--out", type=Path, default=Path("out"), help="where to write CSV results")
-    analyze.set_defaults(func=cmd_analyze)
+    overlay_help = "custom maps or a mod on top of the base game: an .iwd file or a directory of them (repeatable)"
+
+    analyze_cmd = sub.add_parser("analyze", help="find every file multiplayer can load")
+    analyze_cmd.add_argument("directory", type=Path, help="the game's main directory")
+    analyze_cmd.add_argument("--out", type=Path, default=Path("out"), help="where to write CSV results")
+    analyze_cmd.add_argument("--overlay", type=Path, action="append", default=[], help=overlay_help)
+    analyze_cmd.set_defaults(func=cmd_analyze)
 
     build = sub.add_parser("build", help="write trimmed copies of the archives")
     build.add_argument("directory", type=Path, help="the game's main directory (read only)")
     build.add_argument("out", type=Path, help="where to write the trimmed archives")
+    build.add_argument("--overlay", type=Path, action="append", default=[], help=overlay_help)
     build.set_defaults(func=cmd_build)
 
     args = parser.parse_args(argv)

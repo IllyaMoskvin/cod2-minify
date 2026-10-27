@@ -52,6 +52,23 @@ python -m cod2minify build "C:\Games\COD2\main" build\main
 
 The build keeps every archive's name and the order of its entries. Files that aren't needed keep their entry in the archive's index, with the same name, CRC and size, but no data, so each archive still describes the same set of files. Archives with nothing needed are left out.
 
+### Custom maps
+
+Pass custom maps (or a mod directory) with `--overlay`, as an `.iwd` file or a directory of them. Overlays take priority over the main directory, and their maps are analyzed along with the stock ones:
+
+```
+python -m cod2minify analyze "C:\Games\COD2\main" --overlay "C:\Games\COD2\mymod" --out out
+```
+
+This also writes `out/overlay.csv`, which sorts every file the overlay needs into:
+
+- `provided`: the overlay ships it
+- `covered`: the stock build already keeps it
+- `new`: a stock file the stock build drops, which the overlay needs
+- `unresolved`: referenced by the overlay but found nowhere
+
+Building with the same `--overlay` restores the `new` files' data in the stock archives. The overlay archives themselves aren't modified.
+
 Text formats are read conservatively: every name is tried against every kind of asset it could refer to, and names built at runtime are expanded over teams, maps and gametypes. This keeps a few extra files rather than risk dropping one the game needs.
 
 ## Development
