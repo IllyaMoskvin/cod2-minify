@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# Game data and outputs: never commit these
+*.iwd
+*.d3dbsp
+*.iwi
+*.csv
+*.log
+out/
