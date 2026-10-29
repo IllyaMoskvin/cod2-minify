@@ -80,6 +80,11 @@ def add_stock_roots(analyzer: Analyzer, executables: list[Path] = ()) -> list[st
             analyzer.add(name, ROOT, "engine file")
     for name in ENGINE_OPAQUE:
         analyzer.keep_only(name, ROOT, "engine file")
+    # Top-level files are configs the engine or players can exec at any time
+    # (auto-configuration, safe mode, sample server configs). They're tiny.
+    for name in fs.names():
+        if "/" not in name and name.lower() not in analyzer.opaque:
+            analyzer.add(name, ROOT, "top-level file")
     for name in ENGINE_MATERIALS:
         analyzer.add_name(name, ROOT, "engine material")
     for name in [n for n in fs.names() if n.lower().startswith("fx/") and n.lower().endswith(".csv")]:

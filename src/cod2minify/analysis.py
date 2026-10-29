@@ -83,6 +83,8 @@ class Analyzer:
         if not t or len(t) < 2 or t.startswith("*"):
             return []
         names = []
+        if "." in t:
+            names.append(t)  # a file at the top level, like configure_mp.csv
         if "/" in t:
             names += [t, t + ".gsc", t + ".efx", t + ".menu", t + ".atr"]
             # 2D art can be named by a path; the image is found by its base name.
