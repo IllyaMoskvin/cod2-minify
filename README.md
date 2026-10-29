@@ -44,15 +44,15 @@ This writes:
 - `out/unresolved.csv`: references to files that don't exist
 - `out/errors.csv`: files that couldn't be read
 
-Write trimmed copies of the archives (the source directory is only read):
+Write minified copies of the archives (the source directory is only read):
 
 ```
 python -m cod2minify build "C:\Games\COD2\main" build\main
 ```
 
-The build keeps every archive's name and the order of its entries. Files that aren't needed keep their entry in the archive's index, with the same name, CRC and size, but no data, so each archive still describes the same set of files. Archives with nothing needed are left out.
+The build keeps every archive's name and the order of its entries. Files that aren't needed are cleared: they keep their entry in the archive's index, with the same name, CRC and size, but no data, so each archive still describes the same set of files. Archives with nothing needed are deleted.
 
-With `--mode trim`, unneeded entries are removed instead. That's slightly smaller, but every archive's index changes, so everyone who plays together (the server included) needs the same build.
+With `--mode remove`, unneeded entries are removed from the index instead. That's slightly smaller, but every archive's index changes, so everyone who plays together (the server included) needs the same build.
 
 ### Custom maps
 

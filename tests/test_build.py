@@ -5,10 +5,10 @@ import zlib
 from pathlib import Path
 
 import helpers
-from cod2minify.build import build_stub, build_trim, index_signature
+from cod2minify.build import build_clear, build_remove, index_signature
 
 
-class StubBuildTest(unittest.TestCase):
+class BuildTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
@@ -18,7 +18,7 @@ class StubBuildTest(unittest.TestCase):
         self.big = b"x" * 5000
         self.a = helpers.make_archive(self.src, "iw_00.iwd", {"keep/me.txt": b"kept", "drop/me.bin": self.big, "keep/too.txt": b"also"})
         self.b = helpers.make_archive(self.src, "iw_01.iwd", {"drop/all.bin": self.big})
-        self.reports = build_stub([self.a, self.b], self.out, {"keep/me.txt", "keep/too.txt"})
+        self.reports = build_clear([self.a, self.b], self.out, {"keep/me.txt", "keep/too.txt"})
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -40,17 +40,17 @@ class StubBuildTest(unittest.TestCase):
         self.assertLess(report.output_size, report.source_size)
         self.assertEqual(report.kept, 2)
 
-    def test_archive_with_nothing_kept_is_left_out(self):
+    def test_archive_with_nothing_kept_is_deleted(self):
         self.assertFalse((self.out / "iw_01.iwd").exists())
         self.assertEqual({r.name: r for r in self.reports}["iw_01.iwd"].output_size, 0)
 
     def test_refuses_to_overwrite_sources(self):
         with self.assertRaises(ValueError):
-            build_stub([self.a], self.src, set())
+            build_clear([self.a], self.src, set())
 
-    def test_trim_removes_entries(self):
-        out = Path(self.tmp.name) / "trim"
-        build_trim([self.a, self.b], out, {"keep/me.txt", "keep/too.txt"})
+    def test_remove_mode_removes_entries(self):
+        out = Path(self.tmp.name) / "removed"
+        build_remove([self.a, self.b], out, {"keep/me.txt", "keep/too.txt"})
         with zipfile.ZipFile(out / "iw_00.iwd") as z:
             self.assertEqual(sorted(z.namelist()), ["keep/me.txt", "keep/too.txt"])
             self.assertIsNone(z.testzip())

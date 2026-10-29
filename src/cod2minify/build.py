@@ -1,9 +1,10 @@
-"""Write trimmed copies of the game's archives.
+"""Write minified copies of the game's archives.
 
-The stub build keeps every archive's name and the order of its entries.
-Files that aren't needed keep their index entry (name, CRC, size) but lose
-their data, so each archive still describes the same set of files. Archives
-with nothing needed are left out. The source archives are never modified.
+The default build keeps every archive's name and the order of its entries.
+Files that aren't needed are cleared: they keep their index entry (name,
+CRC, size) but lose their data, so each archive still describes the same
+set of files. Archives with nothing needed are deleted. The source archives
+are never modified.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ class ArchiveReport:
     entries: int
     kept: int
     source_size: int
-    output_size: int  # 0 when the archive was left out
+    output_size: int  # 0 when the archive was deleted
 
 
 def _central_directory(data: bytes) -> tuple[int, int, bytes]:
@@ -36,10 +37,10 @@ def _central_directory(data: bytes) -> tuple[int, int, bytes]:
     return count, offset, data[end + 22:end + 22 + comment_length]
 
 
-def stub_archive(source: Path, dest: Path, keep: set[str], drop: bool = False) -> ArchiveReport:
+def minify_archive(source: Path, dest: Path, keep: set[str], remove: bool = False) -> ArchiveReport:
     """Copy an archive, keeping data only for entries whose lowercase name is in keep.
 
-    Entries not kept become stubs, or with drop, are removed entirely.
+    Entries not kept are cleared, or with remove, removed from the index entirely.
     """
     data = source.read_bytes()
     count, offset, comment = _central_directory(data)
@@ -68,7 +69,7 @@ def stub_archive(source: Path, dest: Path, keep: set[str], drop: bool = False) -
         if is_dir or name.lower() in keep:
             kept += not is_dir
             local += header + data[header_offset + len(header):header_offset + len(header) + compressed_size]
-        elif drop:
+        elif remove:
             continue
         else:
             # Same name, CRC and uncompressed size, no data.
@@ -96,8 +97,8 @@ def central_count(central: bytes) -> int:
     return count
 
 
-def build_trim(sources: list[Path], dest: Path, keep: set[str]) -> list[ArchiveReport]:
-    """Like the stub build, but entries that aren't needed are removed entirely.
+def build_remove(sources: list[Path], dest: Path, keep: set[str]) -> list[ArchiveReport]:
+    """Like build_clear, but entries that aren't needed are removed entirely.
 
     Smaller, but every archive's index changes, so the result only works
     where everyone (the server included) uses the same build.
@@ -109,12 +110,12 @@ def build_trim(sources: list[Path], dest: Path, keep: set[str]) -> list[ArchiveR
     reports = []
     for source in sorted(sources):
         target = dest / source.name
-        report = stub_archive(source, target, keep, drop=True)
+        report = minify_archive(source, target, keep, remove=True)
         if report.output_size:
             with zipfile.ZipFile(target) as z:
                 names = {i.filename.lower() for i in z.infolist() if not i.is_dir()}
                 if z.testzip() is not None or not names <= keep:
-                    raise ValueError(f"{source.name}: trimmed archive is inconsistent")
+                    raise ValueError(f"{source.name}: archive is inconsistent after removing entries")
         reports.append(report)
     return reports
 
@@ -125,8 +126,8 @@ def index_signature(archive: Path) -> list[tuple[str, int, int]]:
         return [(i.filename, i.CRC, i.file_size) for i in z.infolist()]
 
 
-def build_stub(sources: list[Path], dest: Path, keep: set[str]) -> list[ArchiveReport]:
-    """Stub-build every source archive into dest, checking each index is unchanged."""
+def build_clear(sources: list[Path], dest: Path, keep: set[str]) -> list[ArchiveReport]:
+    """Clear unneeded data from every source archive into dest, checking each index is unchanged."""
     dest = dest.resolve()
     if any(s.resolve().parent == dest for s in sources):
         raise ValueError("refusing to write over the source archives")
@@ -134,7 +135,7 @@ def build_stub(sources: list[Path], dest: Path, keep: set[str]) -> list[ArchiveR
     reports = []
     for source in sorted(sources):
         target = dest / source.name
-        report = stub_archive(source, target, keep)
+        report = minify_archive(source, target, keep)
         if report.output_size and index_signature(target) != index_signature(source):
             raise ValueError(f"{source.name}: index changed during the build")
         reports.append(report)

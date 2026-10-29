@@ -8,7 +8,7 @@ from pathlib import Path
 
 from cod2minify import overlay, report
 from cod2minify.analysis import Analyzer, Result
-from cod2minify.build import build_stub, build_trim
+from cod2minify.build import build_clear, build_remove
 from cod2minify.roots import add_stock_roots
 from cod2minify.vfs import FileSystem
 
@@ -68,11 +68,11 @@ def cmd_build(args: argparse.Namespace) -> int:
     keep = set(report.kept_files(fs, result))
     sources = list(fs.base)
     fs.close()
-    builder = build_trim if args.mode == "trim" else build_stub
+    builder = build_remove if args.mode == "remove" else build_clear
     reports = builder(sources, args.out, keep)
     mib = 2**20
     for r in reports:
-        state = f"{r.output_size / mib:8.1f} MiB" if r.output_size else "  left out"
+        state = f"{r.output_size / mib:8.1f} MiB" if r.output_size else "   deleted"
         print(f"  {r.name:30} {r.kept:6} of {r.entries:6} files  {r.source_size / mib:8.1f} -> {state}")
     total_in = sum(r.source_size for r in reports)
     total_out = sum(r.output_size for r in reports)
@@ -103,14 +103,14 @@ def main(argv: list[str] | None = None) -> int:
     analyze_cmd.add_argument("--overlay", type=Path, action="append", default=[], help=overlay_help)
     analyze_cmd.set_defaults(func=cmd_analyze)
 
-    build = sub.add_parser("build", help="write trimmed copies of the archives")
+    build = sub.add_parser("build", help="write minified copies of the archives")
     build.add_argument("directory", type=Path, help="the game's main directory (read only)")
-    build.add_argument("out", type=Path, help="where to write the trimmed archives")
+    build.add_argument("out", type=Path, help="where to write the minified archives")
     build.add_argument("--overlay", type=Path, action="append", default=[], help=overlay_help)
     build.add_argument(
-        "--mode", choices=("stub", "trim"), default="stub",
-        help="stub: keep every index entry, drop unneeded data (default); "
-        "trim: remove unneeded entries entirely (smaller; everyone must use the same build)",
+        "--mode", choices=("clear", "remove"), default="clear",
+        help="clear: keep every index entry, clear unneeded data (default; still matches stock servers); "
+        "remove: remove unneeded entries entirely (smaller; everyone must use the same build)",
     )
     build.set_defaults(func=cmd_build)
 
