@@ -54,6 +54,18 @@ The build keeps every archive's name and the order of its entries. Files that ar
 
 With `--mode remove`, unneeded entries are removed from the index instead. That's slightly smaller, but every archive's index changes, so everyone who plays together (the server included) needs the same build.
 
+### Better compression (experimental)
+
+`--compress zstd` recompresses every kept file with zstd where that's smaller, except sounds, which the game streams in a way that needs them unchanged. It needs the `zstandard` package (`python -m pip install -e .[zstd]`). CRCs, sizes and entry order don't change, so the archives' checksums don't either.
+
+The game can't read zstd on its own. `hook/` has a small plugin that teaches it to, built as `cod2minify.asi` for an ASI loader:
+
+```
+hook/build.sh
+```
+
+It needs a 32-bit MinGW-w64 toolchain, and downloads the zstd decoder on first build. Copy `hook/build/cod2minify.asi` next to the game's executable, alongside an ASI loader. It only patches the v1.3 multiplayer executable, and does nothing if the code it expects isn't there.
+
 ### Checking a build in game
 
 The game never checks file data against the CRCs in an archive's index, so a file cleared by mistake isn't always reported: some file types load garbage without logging anything. To check a build, play with `+set fs_debug 1 +set logfile 1`, which logs every file the game opens, then compare the log with the build:

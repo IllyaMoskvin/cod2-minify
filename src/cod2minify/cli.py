@@ -69,8 +69,12 @@ def cmd_build(args: argparse.Namespace) -> int:
     keep = set(report.kept_files(fs, result))
     sources = list(fs.base)
     fs.close()
-    builder = build_remove if args.mode == "remove" else build_clear
-    reports = builder(sources, args.out, keep)
+    if args.mode == "remove":
+        if args.compress:
+            raise SystemExit("--compress only works with --mode clear")
+        reports = build_remove(sources, args.out, keep)
+    else:
+        reports = build_clear(sources, args.out, keep, compress=args.compress)
     mib = 2**20
     for r in reports:
         state = f"{r.output_size / mib:8.1f} MiB" if r.output_size else "   deleted"
@@ -127,6 +131,10 @@ def main(argv: list[str] | None = None) -> int:
         "--mode", choices=("clear", "remove"), default="clear",
         help="clear: keep every index entry, clear unneeded data (default; still matches stock servers); "
         "remove: remove unneeded entries entirely (smaller; everyone must use the same build)",
+    )
+    build.add_argument(
+        "--compress", choices=("zstd",),
+        help="recompress kept files where smaller (needs the zstandard package; the game needs the cod2minify hook)",
     )
     build.set_defaults(func=cmd_build)
 

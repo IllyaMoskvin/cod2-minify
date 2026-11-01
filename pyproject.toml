@@ -7,6 +7,9 @@ license = "MIT"
 requires-python = ">=3.12"
 dependencies = []
 
+[project.optional-dependencies]
+zstd = ["zstandard"]
+
 [project.scripts]
 cod2minify = "cod2minify.cli:main"
 

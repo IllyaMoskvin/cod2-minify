@@ -14,3 +14,8 @@ dist/
 *.csv
 *.log
 out/
+
+# Hook build outputs and downloaded sources
+hook/build/
+hook/third_party/
+*.asi
