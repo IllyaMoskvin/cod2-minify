@@ -9,6 +9,7 @@ from pathlib import Path
 from cod2minify import overlay, report
 from cod2minify.analysis import Analyzer, Result
 from cod2minify.build import build_clear, build_remove
+from cod2minify.check import check
 from cod2minify.roots import add_stock_roots
 from cod2minify.vfs import FileSystem
 
@@ -82,6 +83,21 @@ def cmd_build(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_check(args: argparse.Namespace) -> int:
+    hits, checked = check(args.build, args.logs)
+    if not checked:
+        print("No file opens found in the logs. Run the game with +set fs_debug 1 +set logfile 1.", file=sys.stderr)
+        return 2
+    print(f"{checked} file opens checked against {args.build}")
+    if not hits:
+        print("no cleared files were opened")
+        return 0
+    print(f"{len(hits)} cleared files were opened; rebuild with the map or mod that needs them as an overlay:")
+    for hit in hits:
+        print(f"  {hit.archive}: {hit.name}  ({hit.log.name})")
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cod2minify")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -113,6 +129,11 @@ def main(argv: list[str] | None = None) -> int:
         "remove: remove unneeded entries entirely (smaller; everyone must use the same build)",
     )
     build.set_defaults(func=cmd_build)
+
+    check_cmd = sub.add_parser("check", help="find cleared files that the game opened, from fs_debug logs")
+    check_cmd.add_argument("build", type=Path, help="the minified main directory the game ran with")
+    check_cmd.add_argument("logs", type=Path, nargs="+", help="console logs written with fs_debug 1")
+    check_cmd.set_defaults(func=cmd_check)
 
     args = parser.parse_args(argv)
     return args.func(args)

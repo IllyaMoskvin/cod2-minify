@@ -54,6 +54,16 @@ The build keeps every archive's name and the order of its entries. Files that ar
 
 With `--mode remove`, unneeded entries are removed from the index instead. That's slightly smaller, but every archive's index changes, so everyone who plays together (the server included) needs the same build.
 
+### Checking a build in game
+
+The game never checks file data against the CRCs in an archive's index, so a file cleared by mistake isn't always reported: some file types load garbage without logging anything. To check a build, play with `+set fs_debug 1 +set logfile 1`, which logs every file the game opens, then compare the log with the build:
+
+```
+python -m cod2minify check build\main "C:\Games\COD2\main\console_mp.log"
+```
+
+This lists any cleared file the game opened, and exits with status 1 if there are any. The usual fix is to rebuild with the map or mod that needs them as an overlay.
+
 ### Custom maps
 
 Pass custom maps (or a mod directory) with `--overlay`, as an `.iwd` file or a directory of them. Overlays take priority over the main directory, and their maps are analyzed along with the stock ones:
