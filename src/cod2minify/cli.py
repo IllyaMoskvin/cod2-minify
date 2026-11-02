@@ -11,6 +11,7 @@ from cod2minify.aliases import AliasTable
 from cod2minify.analysis import Analyzer, Result
 from cod2minify.build import build_clear, build_remove
 from cod2minify.check import check
+from cod2minify.modify import Crispy, texture_roles
 from cod2minify.roots import add_stock_roots
 from cod2minify.vfs import FileSystem
 
@@ -76,13 +77,17 @@ def cmd_build(args: argparse.Namespace) -> int:
         rows = [row for rows in AliasTable(fs).rows.values() for row in rows]
         streamed = {row.file.lower() for row in rows if row.streamed}
         flac_files = frozenset(row.file.lower() for row in rows if not row.streamed) - streamed
+    modify = None
+    if args.modify == "crispy":
+        materials = [fs.read(name) for name in sorted(keep) if name.startswith("materials/") and name.count("/") == 1]
+        modify = Crispy(texture_roles(materials))
     fs.close()
     if args.mode == "remove":
-        if args.compress:
-            raise SystemExit("--compress only works with --mode clear")
+        if args.compress or args.modify:
+            raise SystemExit("--compress and --modify only work with --mode clear")
         reports = build_remove(sources, args.out, keep)
     else:
-        reports = build_clear(sources, args.out, keep, profile=args.compress, flac_files=flac_files)
+        reports = build_clear(sources, args.out, keep, profile=args.compress, flac_files=flac_files, modify=modify)
     mib = 2**20
     for r in reports:
         state = f"{r.output_size / mib:8.1f} MiB" if r.output_size else "   deleted"
@@ -144,6 +149,11 @@ def main(argv: list[str] | None = None) -> int:
         "--compress", choices=("zstd", "best"),
         help="recompress kept files where smaller: zstd everywhere, or the best codec per file type "
         "(needs the compress extras; the game needs the cod2minify hook)",
+    )
+    build.add_argument(
+        "--modify", choices=("crispy",),
+        help="make lossy changes to kept files: crispy caps textures at 256 px, flattens normal and specular maps, "
+        "draws coarse models, and resamples sounds to 22 kHz (everyone, the server included, needs the same build)",
     )
     build.set_defaults(func=cmd_build)
 

@@ -9,6 +9,7 @@ dependencies = []
 
 [project.optional-dependencies]
 compress = ["zstandard", "numpy", "soundfile"]
+modify = ["numpy", "soxr"]
 
 [project.scripts]
 cod2minify = "cod2minify.cli:main"

@@ -75,6 +75,12 @@ The build also writes `hook/build/decode-check.exe`, which runs the plugin's dec
 hook/build/decode-check.exe build/main/*.iwd
 ```
 
+### Lossy changes (experimental)
+
+`--modify crispy` changes kept files for a simpler look and a smaller build. Textures used on 3D surfaces (found through the materials that use them) lose mip levels above 256 px, normal maps become flat and specular maps black, every model draws its coarsest level of detail, WAVs are resampled to 22,050 Hz, and MP3s are re-encoded as mono at 22,050 Hz if `ffmpeg` is on the PATH. Menus and other 2D images are left alone. It needs `numpy` and `soxr`.
+
+Modified files have new CRCs, so archive checksums change: everyone who plays together, the server included, needs the same build. Pair it with `+set r_textureMode nearest` for point-filtered textures.
+
 ### Checking a build in game
 
 The game never checks file data against the CRCs in an archive's index, so a file cleared by mistake isn't always reported: some file types load garbage without logging anything. To check a build, play with `+set fs_debug 1 +set logfile 1`, which logs every file the game opens, then compare the log with the build:

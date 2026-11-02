@@ -1,0 +1,72 @@
+import struct
+import unittest
+
+from cod2minify import modify
+
+
+def iwi(fmt: int, width: int, height: int) -> bytes:
+    """A texture whose every level is filled with its own level number."""
+    sizes = modify._mip_sizes(fmt, width, height)
+    levels = [bytes([n]) * size for n, size in enumerate(sizes)]
+    header = b"IWi\x05" + bytes([fmt, 0]) + bytes(22)
+    return modify._write_iwi(header, width, height, levels)
+
+
+def xmodel(lods: list[tuple[float, str]]) -> bytes:
+    body = b"".join(struct.pack("<f", d) + n.encode() + b"\0" for d, n in lods)
+    return struct.pack("<H", 20) + bytes(25) + body + bytes(16)
+
+
+class TextureTest(unittest.TestCase):
+    def test_cap_drops_top_levels(self):
+        data = iwi(0x0B, 64, 32)
+        capped = modify.cap_texture(data, 16)
+        fmt, width, height, levels = modify._iwi_levels(capped)
+        self.assertEqual((fmt, width, height), (0x0B, 16, 8))
+        self.assertEqual([lv[0] for lv in levels], [2, 3, 4, 5, 6])
+        self.assertEqual(struct.unpack_from("<I", capped, 0x0C)[0], len(capped))
+
+    def test_small_textures_are_left_alone(self):
+        self.assertIsNone(modify.cap_texture(iwi(0x0D, 16, 16), 256))
+
+    def test_solid_texture(self):
+        flat = modify.solid_texture(iwi(0x0D, 512, 512), modify.FLAT_NORMAL)
+        fmt, width, height, levels = modify._iwi_levels(flat)
+        self.assertEqual((width, height, len(levels)), (4, 4, 3))
+        self.assertEqual(levels[0], modify.FLAT_NORMAL[0x0D])
+
+
+class ModelTest(unittest.TestCase):
+    def test_finer_lods_are_never_in_range(self):
+        data = modify.coarsest_lod(xmodel([(300.0, "a0"), (1000.0, "b0"), (0.0, "c0"), (0.0, "")]))
+        self.assertEqual(struct.unpack_from("<f", data, 27)[0], -1.0)
+        self.assertEqual(struct.unpack_from("<f", data, 27 + 7)[0], -1.0)
+        self.assertEqual(struct.unpack_from("<f", data, 27 + 14)[0], 0.0)
+
+    def test_single_lod_is_left_alone(self):
+        self.assertIsNone(modify.coarsest_lod(xmodel([(0.0, "a0"), (0.0, ""), (0.0, ""), (0.0, "")])))
+
+
+class SoundTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            import numpy, soxr  # noqa: F401
+        except ImportError:
+            self.skipTest("numpy or soxr isn't installed")
+
+    def test_resample_scales_rate_and_cue_points(self):
+        fmt = struct.pack("<HHIIHH", 1, 1, 44100, 88200, 2, 16)
+        cue = struct.pack("<I", 1) + struct.pack("<II4sIII", 1, 4410, b"data", 0, 0, 4410)
+        pcm = b"".join(struct.pack("<h", (i * 50) % 3000) for i in range(44100))
+        chunks = [(b"fmt ", fmt), (b"LIST", b"junk"), (b"cue ", cue), (b"data", pcm)]
+        body = b"WAVE" + b"".join(c + struct.pack("<I", len(d)) + d for c, d in chunks)
+        out = modify.resample_wav(b"RIFF" + struct.pack("<I", len(body)) + body, 22050)
+        parsed = dict(modify._chunks(out))
+        self.assertNotIn(b"LIST", parsed)
+        self.assertEqual(struct.unpack_from("<I", parsed[b"fmt "], 4)[0], 22050)
+        self.assertEqual(struct.unpack_from("<I", parsed[b"cue "], 8)[0], 2205)
+        self.assertAlmostEqual(len(parsed[b"data"]) / 2, 22050, delta=2)
+
+
+if __name__ == "__main__":
+    unittest.main()

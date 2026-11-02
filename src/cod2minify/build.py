@@ -14,6 +14,9 @@ import zipfile
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
+
+Modify = Callable[[str, bytes], "bytes | None"]
 
 from cod2minify import compress
 from cod2minify.compress import METHOD_ZSTD  # noqa: F401 (re-exported for callers)
@@ -72,14 +75,34 @@ def _recompress(record: bytearray, header: bytearray, payload: bytes, name: str,
     return best
 
 
+def _modify(record: bytearray, header: bytearray, payload: bytes, name: str, modify: Modify) -> bytes:
+    """Apply a lossy change to one entry, storing the result with deflate."""
+    method, = struct.unpack_from("<H", record, 10)
+    flags, = struct.unpack_from("<H", record, 8)
+    if flags & 0x08 or method not in (METHOD_STORED, METHOD_DEFLATE):
+        return payload
+    raw = zlib.decompress(payload, -15) if method == METHOD_DEFLATE else payload
+    changed = modify(name.lower(), raw)
+    if changed is None:
+        return payload
+    deflate = zlib.compressobj(9, zlib.DEFLATED, -15)
+    payload = deflate.compress(changed) + deflate.flush()
+    crc = zlib.crc32(changed)
+    struct.pack_into("<HHHIII", record, 10, METHOD_DEFLATE, *struct.unpack_from("<HH", record, 12), crc, len(payload), len(changed))
+    struct.pack_into("<HHHIII", header, 8, METHOD_DEFLATE, *struct.unpack_from("<HH", header, 10), crc, len(payload), len(changed))
+    return payload
+
+
 def minify_archive(source: Path, dest: Path, keep: set[str], remove: bool = False,
-                   profile: str | None = None, flac_files: frozenset[str] = frozenset()) -> ArchiveReport:
+                   profile: str | None = None, flac_files: frozenset[str] = frozenset(),
+                   modify: Modify | None = None) -> ArchiveReport:
     """Copy an archive, keeping data only for entries whose lowercase name is in keep.
 
     Entries not kept are cleared, or with remove, removed from the index
     entirely. With a compression profile ("zstd" or "best"), kept entries are
     recompressed where that's smaller (the game needs the cod2minify hook to
-    read them). flac_files lists sounds that are never streamed.
+    read them). flac_files lists sounds that are never streamed. modify
+    makes lossy changes to kept entries first (see the modify module).
     """
     data = source.read_bytes()
     count, offset, comment = _central_directory(data)
@@ -108,6 +131,8 @@ def minify_archive(source: Path, dest: Path, keep: set[str], remove: bool = Fals
         if is_dir or name.lower() in keep:
             kept += not is_dir
             payload = data[header_offset + len(header):header_offset + len(header) + compressed_size]
+            if modify and not is_dir:
+                payload = _modify(record, header, payload, name, modify)
             if profile and not is_dir:
                 payload = _recompress(record, header, payload, name, profile, name.lower() in flac_files)
             local += header + payload
@@ -192,11 +217,12 @@ def verify_compressed(archive: Path) -> int:
 
 
 def build_clear(sources: list[Path], dest: Path, keep: set[str], profile: str | None = None,
-                flac_files: frozenset[str] = frozenset()) -> list[ArchiveReport]:
+                flac_files: frozenset[str] = frozenset(), modify: Modify | None = None) -> list[ArchiveReport]:
     """Clear unneeded data from every source archive into dest, checking each index is unchanged.
 
     With a compression profile, kept entries are recompressed too, and each
-    one is checked to decode to its original contents.
+    one is checked to decode to its original contents. With modify, kept
+    entries may change, so only the names and their order are checked.
     """
     dest = dest.resolve()
     if any(s.resolve().parent == dest for s in sources):
@@ -205,9 +231,10 @@ def build_clear(sources: list[Path], dest: Path, keep: set[str], profile: str | 
     reports = []
     for source in sorted(sources):
         target = dest / source.name
-        report = minify_archive(source, target, keep, profile=profile, flac_files=flac_files)
+        report = minify_archive(source, target, keep, profile=profile, flac_files=flac_files, modify=modify)
         if report.output_size:
-            if index_signature(target) != index_signature(source):
+            fields = (lambda sig: [n for n, _, _ in sig]) if modify else (lambda sig: sig)
+            if fields(index_signature(target)) != fields(index_signature(source)):
                 raise ValueError(f"{source.name}: index changed during the build")
             if profile:
                 verify_compressed(target)

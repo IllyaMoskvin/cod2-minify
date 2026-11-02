@@ -1,0 +1,250 @@
+"""Lossy changes to kept files, for a simpler look and a smaller build.
+
+Modified files have new CRCs, so archive checksums change: everyone who
+plays together (the server included) needs the same build.
+
+The "crispy" profile:
+
+  textures  World and model textures, found through the materials that use
+            them. Color and detail maps lose mip levels above 256 px. Normal
+            maps become flat and specular maps black, at 4 px.
+  models    Every model always draws its coarsest level of detail.
+  sounds    WAVs above 22,050 Hz are resampled to it; MP3s are re-encoded as
+            mono at 22,050 Hz (needs ffmpeg on PATH).
+
+Menus, fonts and other 2D images are left alone.
+"""
+
+from __future__ import annotations
+
+import shutil
+import struct
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+IWI_HEADER = 0x1C
+DXT_BLOCK = {0x0B: 8, 0x0C: 16, 0x0D: 16}
+
+# Material texture semantics (byte 1 of each texture's flags).
+SEMANTIC_COLOR = 2  # color and detail maps on 3D surfaces
+SEMANTIC_NORMAL = 3
+SEMANTIC_SPECULAR = 4
+
+
+def _cstr(data: bytes, offset: int) -> str:
+    return data[offset:data.index(b"\0", offset)].decode("latin-1")
+
+
+def texture_roles(materials: list[bytes]) -> dict[str, set[int]]:
+    """images/<name>.iwi -> the semantics materials use it with."""
+    roles: dict[str, set[int]] = {}
+    for data in materials:
+        if len(data) < 0x40:
+            continue
+        count, _, _, table = struct.unpack_from("<HHII", data, 0x34)
+        for i in range(count):
+            _, flags, image = struct.unpack_from("<III", data, table + 12 * i)
+            name = _cstr(data, image).lower()
+            if not name.startswith("$"):
+                roles.setdefault(f"images/{name}.iwi", set()).add((flags >> 8) & 0xFF)
+    return roles
+
+
+# IWI textures: a 28-byte header, then mip levels from smallest to largest.
+# The header holds the file size and the offsets of the three largest levels.
+
+def _mip_sizes(fmt: int, width: int, height: int) -> list[int]:
+    """Byte size of each level, largest first, down to 1x1."""
+    sizes, level = [], 0
+    while True:
+        w, h = max(1, width >> level), max(1, height >> level)
+        sizes.append(((w + 3) // 4) * ((h + 3) // 4) * DXT_BLOCK[fmt])
+        if w == 1 and h == 1:
+            return sizes
+        level += 1
+
+
+def _write_iwi(header: bytes, width: int, height: int, levels: list[bytes]) -> bytes:
+    """An IWI with the given levels (largest first) and the rest of the header kept."""
+    body = b"".join(reversed(levels))
+    offsets, end = [], IWI_HEADER + len(body)
+    for level in levels:
+        end -= len(level)
+        offsets.append(end)
+    while len(offsets) < 3:
+        offsets.append(offsets[-1])
+    out = bytearray(header[:IWI_HEADER])
+    struct.pack_into("<HH", out, 6, width, height)
+    struct.pack_into("<IIII", out, 0x0C, IWI_HEADER + len(body), *offsets[:3])
+    return bytes(out) + body
+
+
+def _iwi_levels(data: bytes) -> tuple[int, int, int, list[bytes]] | None:
+    """(format, width, height, levels largest first), or None if this isn't a plain DXT texture."""
+    if len(data) < IWI_HEADER or data[:3] != b"IWi" or data[4] not in DXT_BLOCK:
+        return None
+    fmt = data[4]
+    width, height = struct.unpack_from("<HH", data, 6)
+    if not width or not height:
+        return None
+    sizes = _mip_sizes(fmt, width, height)
+    largest, = struct.unpack_from("<I", data, 0x10)
+    start = largest - (sum(sizes) - sizes[0])
+    if start < IWI_HEADER or largest + sizes[0] != len(data):
+        return None
+    levels, offset = [], len(data)
+    for size in sizes:
+        offset -= size
+        levels.append(data[offset:offset + size])
+    return fmt, width, height, levels
+
+
+def cap_texture(data: bytes, cap: int) -> bytes | None:
+    """Drop mip levels until the texture is at most cap px on each side."""
+    parsed = _iwi_levels(data)
+    if not parsed:
+        return None
+    _, width, height, levels = parsed
+    drop = 0
+    while max(width >> drop, height >> drop) > cap and drop + 1 < len(levels):
+        drop += 1
+    if not drop:
+        return None
+    return _write_iwi(data, max(1, width >> drop), max(1, height >> drop), levels[drop:])
+
+
+def solid_texture(data: bytes, block: dict[int, bytes], size: int = 4) -> bytes | None:
+    """Replace a texture with a size x size one made of a single repeated block."""
+    parsed = _iwi_levels(data)
+    if not parsed or parsed[0] not in block:
+        return None
+    fmt = parsed[0]
+    levels = [block[fmt] * (n // DXT_BLOCK[fmt]) for n in _mip_sizes(fmt, size, size)]
+    return _write_iwi(data, size, size, levels)
+
+
+# Flat normal: x = y = 0.5. Normal maps keep x in alpha and y in green.
+_GRAY = struct.pack("<HHI", 0x8410, 0x8410, 0)
+FLAT_NORMAL = {0x0B: _GRAY, 0x0C: b"\x88" * 8 + _GRAY, 0x0D: b"\x80\x80" + bytes(6) + _GRAY}
+BLACK = {0x0B: bytes(8), 0x0C: bytes(16), 0x0D: bytes(16)}
+
+
+# Models
+
+def coarsest_lod(data: bytes) -> bytes | None:
+    """Make a model draw its last level of detail at every distance."""
+    if len(data) < 40 or struct.unpack_from("<H", data, 0)[0] != 20:
+        return None
+    out, offset, slots = bytearray(data), 27, []
+    for _ in range(4):
+        slots.append(offset)
+        end = data.index(b"\0", offset + 4)
+        if end == offset + 4:
+            break
+        offset = end + 1
+    named = [s for s in slots if data[s + 4] != 0]
+    if len(named) < 2:
+        return None
+    for slot in named[:-1]:
+        struct.pack_into("<f", out, slot, -1.0)  # never in range
+    return bytes(out)
+
+
+# Sounds
+
+def _chunks(data: bytes) -> list[tuple[bytes, bytes]]:
+    out, offset = [], 12
+    while offset + 8 <= len(data):
+        chunk, length = data[offset:offset + 4], struct.unpack_from("<I", data, offset + 4)[0]
+        out.append((chunk, data[offset + 8:offset + 8 + length]))
+        offset += 8 + length + (length & 1)
+    return out
+
+
+def resample_wav(data: bytes, rate: int) -> bytes | None:
+    """Resample 16-bit PCM above rate down to it, scaling cue and loop points."""
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return None
+    chunks = dict(_chunks(data))
+    fmt = chunks.get(b"fmt ")
+    if not fmt or b"data" not in chunks:
+        return None
+    tag, channels, old_rate, _, _, bits = struct.unpack_from("<HHIIHH", fmt)
+    if tag != 1 or bits != 16 or old_rate <= rate:
+        return None
+    import numpy as np
+    import soxr
+    pcm = chunks[b"data"]
+    samples = np.frombuffer(pcm[:len(pcm) // (2 * channels) * 2 * channels], dtype="<i2").reshape(-1, channels)
+    resampled = soxr.resample(samples, old_rate, rate, quality="HQ").astype("<i2")
+    scale = rate / old_rate
+
+    out = []
+    for chunk, body in _chunks(data):
+        if chunk == b"fmt ":
+            body = bytearray(body)
+            struct.pack_into("<II", body, 4, rate, rate * 2 * channels)
+        elif chunk == b"data":
+            body = resampled.tobytes()
+        elif chunk == b"cue ":
+            body = bytearray(body)
+            for i in range(struct.unpack_from("<I", body, 0)[0]):
+                at = 4 + 24 * i
+                position, = struct.unpack_from("<I", body, at + 4)
+                offset, = struct.unpack_from("<I", body, at + 20)
+                struct.pack_into("<I", body, at + 4, round(position * scale))
+                struct.pack_into("<I", body, at + 20, round(offset * scale))
+        elif chunk == b"smpl":
+            body = bytearray(body)
+            struct.pack_into("<I", body, 8, round(1e9 / rate))
+            for i in range(struct.unpack_from("<I", body, 28)[0]):
+                at = 36 + 24 * i
+                start, end = struct.unpack_from("<II", body, at + 8)
+                struct.pack_into("<II", body, at + 8, round(start * scale), round(end * scale))
+        else:
+            continue  # editor metadata
+        out.append(chunk + struct.pack("<I", len(body)) + bytes(body) + b"\0" * (len(body) & 1))
+    riff = b"WAVE" + b"".join(out)
+    return b"RIFF" + struct.pack("<I", len(riff)) + riff
+
+
+def reencode_mp3(data: bytes, rate: int, bitrate: str = "48k") -> bytes | None:
+    """Re-encode an MP3 as mono at the given rate, if ffmpeg is available."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        source, dest = Path(tmp, "in.mp3"), Path(tmp, "out.mp3")
+        source.write_bytes(data)
+        subprocess.run([ffmpeg, "-v", "error", "-i", str(source), "-ac", "1", "-ar", str(rate), "-b:a", bitrate,
+                        "-map_metadata", "-1", str(dest)], check=True)
+        out = dest.read_bytes()
+    return out if len(out) < len(data) else None
+
+
+@dataclass
+class Crispy:
+    roles: dict[str, set[int]] = field(default_factory=dict)
+    texture_cap: int = 256
+    sound_rate: int = 22050
+
+    def __call__(self, name: str, data: bytes) -> bytes | None:
+        """The modified file, or None to keep it as it is."""
+        if name.endswith(".iwi"):
+            roles = self.roles.get(name)
+            if not roles or not roles <= {SEMANTIC_COLOR, SEMANTIC_NORMAL, SEMANTIC_SPECULAR} or data[5] == 5:
+                return None  # 2D images and skies stay as they are
+            if roles == {SEMANTIC_NORMAL}:
+                return solid_texture(data, FLAT_NORMAL)
+            if roles == {SEMANTIC_SPECULAR}:
+                return solid_texture(data, BLACK)
+            return cap_texture(data, self.texture_cap)
+        if name.startswith("xmodel/"):
+            return coarsest_lod(data)
+        if name.endswith(".wav"):
+            return resample_wav(data, self.sound_rate)
+        if name.endswith(".mp3"):
+            return reencode_mp3(data, self.sound_rate)
+        return None
