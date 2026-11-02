@@ -56,15 +56,24 @@ With `--mode remove`, unneeded entries are removed from the index instead. That'
 
 ### Better compression (experimental)
 
-`--compress zstd` recompresses every kept file with zstd where that's smaller, except sounds, which the game streams in a way that needs them unchanged. It needs the `zstandard` package (`python -m pip install -e .[zstd]`). CRCs, sizes and entry order don't change, so the archives' checksums don't either.
+`--compress` recompresses kept files where that's smaller. CRCs, sizes and entry order don't change, so the archives' checksums don't either. It needs the packages in the `compress` extra (`python -m pip install -e .[compress]`). There are two profiles:
 
-The game can't read zstd on its own. `hook/` has a small plugin that teaches it to, built as `cod2minify.asi` for an ASI loader:
+- `zstd`: zstd for everything except sounds, which the game streams in a way that needs them unchanged.
+- `best`: the smallest of a few codecs per file type. Textures get their DXT blocks split into separate streams before zstd, maps get LZMA, sounds that are always loaded into memory (never streamed) get FLAC, and everything else gets zstd. Maps take longer to load than with `zstd`, since LZMA decodes more slowly.
+
+The game can't read any of these on its own. `hook/` has a small plugin that teaches it to, built as `cod2minify.asi` for an ASI loader:
 
 ```
 hook/build.sh
 ```
 
-It needs a 32-bit MinGW-w64 toolchain, and downloads the zstd decoder on first build. Copy `hook/build/cod2minify.asi` next to the game's executable, alongside an ASI loader. It only patches the v1.3 multiplayer executable, and does nothing if the code it expects isn't there.
+It needs a 32-bit MinGW-w64 toolchain, and downloads the decoders (zstd, the LZMA decoder from 7-Zip, and dr_flac) on first build. Copy `hook/build/cod2minify.asi` next to the game's executable, alongside an ASI loader. It only patches the v1.3 multiplayer executable, and does nothing if the code it expects isn't there.
+
+The build also writes `hook/build/decode-check.exe`, which runs the plugin's decoders over a build's archives and checks every entry against its CRC:
+
+```
+hook/build/decode-check.exe build/main/*.iwd
+```
 
 ### Checking a build in game
 

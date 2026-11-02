@@ -12,6 +12,13 @@
  *          serve every read from that buffer.
  *   close  Free the buffer.
  *
+ * Methods (IDs below 100 are the zip spec's; the others are ours):
+ *
+ *   93   zstd
+ *   14   LZMA, in the zip spec's layout
+ *   200  DXT texture with each block's fields split into streams, then zstd
+ *   201  16-bit PCM WAV with the samples as FLAC; the rest kept verbatim
+ *
  * Entries with any other method go through the game's code unchanged.
  * The archive writer stores our entries with the real method in the
  * central directory and "stored" in the local header; CRCs and
@@ -30,9 +37,19 @@
 
 #define ZSTD_STATIC_LINKING_ONLY
 #include "zstd.h"
+#include "LzmaDec.h"
+#define DR_FLAC_IMPLEMENTATION
+#define DR_FLAC_NO_STDIO
+#define DR_FLAC_NO_OGG
+#include "dr_flac.h"
 
 #define METHOD_STORED 0
+#define METHOD_LZMA 14
 #define METHOD_ZSTD 93
+#define METHOD_ZSTD_DXT 200
+#define METHOD_FLAC_WAV 201
+
+#define IWI_HEADER 0x1c
 
 /* Zip reader state, as laid out by the game. */
 #define FILE_METHOD 0x34           /* uint32: compression method, from the central directory */
@@ -56,8 +73,12 @@ static void *open_trampoline, *read_trampoline;
 __attribute__((used)) void *close_trampoline;
 static FILE *log_file;
 static CRITICAL_SECTION lock;
-static unsigned long stats_opened, stats_failed;
-static int debug;  /* set COD2MINIFY_HOOK_DEBUG=1 to log every zstd entry */
+static unsigned long stats_failed;
+/* Per method: entries decoded, bytes out, and time spent decoding. */
+static struct { uint32_t method; unsigned long entries; unsigned long long bytes, ticks; } stats[] = {
+    {METHOD_ZSTD}, {METHOD_LZMA}, {METHOD_ZSTD_DXT}, {METHOD_FLAC_WAV},
+};
+static int debug;  /* set COD2MINIFY_HOOK_DEBUG=1 to log every entry we decode */
 
 static void log_line(const char *fmt, ...) {
     if (!log_file) return;
@@ -117,10 +138,108 @@ static int original_read(void *file, uint32_t length, void *buffer) {
     return result;
 }
 
+/* Decoders. Each fills out (size bytes) from in (length bytes), or returns 0. */
+
+static int decode_zstd(const uint8_t *in, uint32_t length, uint8_t *out, uint32_t size) {
+    size_t n = ZSTD_decompress(out, size, in, length);
+    return !ZSTD_isError(n) && n == size;
+}
+
+static void *lzma_alloc(ISzAllocPtr p, size_t size) { (void)p; return malloc(size); }
+static void lzma_free(ISzAllocPtr p, void *address) { (void)p; free(address); }
+static const ISzAlloc lzma_allocator = {lzma_alloc, lzma_free};
+
+static int decode_lzma(const uint8_t *in, uint32_t length, uint8_t *out, uint32_t size) {
+    /* version (2 bytes), properties size (2), properties, raw LZMA */
+    if (length < 4) return 0;
+    uint32_t props = in[2] | in[3] << 8;
+    if (props != LZMA_PROPS_SIZE || length < 4 + props) return 0;
+    SizeT out_length = size, in_length = length - 4 - props;
+    ELzmaStatus status;
+    SRes result = LzmaDecode(out, &out_length, in + 4 + props, &in_length, in + 4, props, LZMA_FINISH_ANY, &status, &lzma_allocator);
+    return result == SZ_OK && out_length == size;
+}
+
+/* DXT1 blocks are 8 bytes: color endpoints (4), color indices (4). DXT3/5
+ * blocks are 16: alpha endpoints (2), alpha indices (6), color endpoints
+ * (4), color indices (4). The split form stores each field for every block
+ * in turn; joining interleaves them again. Fixed widths let the copies inline. */
+static int decode_zstd_dxt(const uint8_t *in, uint32_t length, uint8_t *out, uint32_t size) {
+    uint8_t *split = malloc(size ? size : 1);
+    if (!split || !decode_zstd(in, length, split, size) || size < IWI_HEADER) goto fail;
+    uint32_t block;
+    switch (split[4]) {
+    case 0x0b: block = 8; break;
+    case 0x0c: case 0x0d: block = 16; break;
+    default: goto fail;
+    }
+    uint32_t count = (size - IWI_HEADER) / block;
+    const uint8_t *from = split + IWI_HEADER;
+    uint8_t *to = out + IWI_HEADER;
+    memcpy(out, split, IWI_HEADER);
+    if (block == 8) {
+        const uint8_t *endpoints = from, *indices = from + 4 * count;
+        for (uint32_t i = 0; i < count; i++, to += 8) {
+            memcpy(to, endpoints + 4 * i, 4);
+            memcpy(to + 4, indices + 4 * i, 4);
+        }
+    } else {
+        const uint8_t *alpha = from, *alpha_indices = from + 2 * count;
+        const uint8_t *endpoints = from + 8 * count, *indices = from + 12 * count;
+        for (uint32_t i = 0; i < count; i++, to += 16) {
+            memcpy(to, alpha + 2 * i, 2);
+            memcpy(to + 2, alpha_indices + 6 * i, 6);
+            memcpy(to + 8, endpoints + 4 * i, 4);
+            memcpy(to + 12, indices + 4 * i, 4);
+        }
+    }
+    memcpy(to, from + count * block, size - IWI_HEADER - count * block);
+    free(split);
+    return 1;
+fail:
+    free(split);
+    return 0;
+}
+
+static int decode_flac_wav(const uint8_t *in, uint32_t length, uint8_t *out, uint32_t size) {
+    /* prefix length (4), prefix, suffix length (4), suffix, FLAC stream */
+    uint32_t prefix, suffix;
+    if (length < 4) return 0;
+    memcpy(&prefix, in, 4);
+    if (prefix > size || length - 4 < prefix + 4) return 0;
+    memcpy(&suffix, in + 4 + prefix, 4);
+    uint32_t stream = 8 + prefix + suffix;
+    if (suffix > size - prefix || length < stream) return 0;
+    drflac *flac = drflac_open_memory(in + stream, length - stream, NULL);
+    if (!flac) return 0;
+    uint32_t frame = 2 * flac->channels, samples = size - prefix - suffix;
+    int ok = frame && samples % frame == 0 &&
+             drflac_read_pcm_frames_s16(flac, samples / frame, (drflac_int16 *)(out + prefix)) == samples / frame;
+    drflac_close(flac);
+    if (!ok) return 0;
+    memcpy(out, in + 4, prefix);
+    memcpy(out + size - suffix, in + 8 + prefix, suffix);
+    return 1;
+}
+
+static int handled(uint32_t method) {
+    return method == METHOD_ZSTD || method == METHOD_LZMA || method == METHOD_ZSTD_DXT || method == METHOD_FLAC_WAV;
+}
+
+static int decode(uint32_t method, const uint8_t *in, uint32_t length, uint8_t *out, uint32_t size) {
+    switch (method) {
+    case METHOD_ZSTD: return decode_zstd(in, length, out, size);
+    case METHOD_LZMA: return decode_lzma(in, length, out, size);
+    case METHOD_ZSTD_DXT: return decode_zstd_dxt(in, length, out, size);
+    case METHOD_FLAC_WAV: return decode_flac_wav(in, length, out, size);
+    }
+    return 0;
+}
+
 /* Hook bodies (cdecl), called from the register-convention stubs below. */
 
 int __cdecl hook_open(void *file) {
-    if (!file || AT(file, FILE_METHOD, uint32_t) != METHOD_ZSTD) return original_open(file);
+    if (!file || !handled(AT(file, FILE_METHOD, uint32_t))) return original_open(file);
     uint32_t method = AT(file, FILE_METHOD, uint32_t);
     AT(file, FILE_METHOD, uint32_t) = METHOD_STORED;
     int result = original_open(file);
@@ -146,15 +265,30 @@ static int load(void *file, Entry *e) {
     uint8_t *data = malloc(e->uncompressed ? e->uncompressed : 1);
     if (!compressed || !data) goto fail;
     if (original_read(file, e->compressed, compressed) != (int)e->compressed) goto fail;
-    size_t n = ZSTD_decompress(data, e->uncompressed, compressed, e->compressed);
-    if (ZSTD_isError(n) || n != e->uncompressed) goto fail;
+    LARGE_INTEGER start, stop;
+    QueryPerformanceCounter(&start);
+    if (!decode(e->method, compressed, e->compressed, data, e->uncompressed)) goto fail;
+    QueryPerformanceCounter(&stop);
     free(compressed);
     e->data = data;
-    stats_opened++;
+    EnterCriticalSection(&lock);
+    for (size_t i = 0; i < sizeof stats / sizeof *stats; i++) {
+        if (stats[i].method != e->method) continue;
+        stats[i].entries++;
+        stats[i].bytes += e->uncompressed;
+        stats[i].ticks += stop.QuadPart - start.QuadPart;
+    }
+    LeaveCriticalSection(&lock);
+    if (debug) {
+        LARGE_INTEGER frequency;
+        QueryPerformanceFrequency(&frequency);
+        log_line("decode method %lu %lu->%lu in %.3f ms", (unsigned long)e->method, (unsigned long)e->compressed,
+                 (unsigned long)e->uncompressed, (stop.QuadPart - start.QuadPart) * 1000.0 / frequency.QuadPart);
+    }
     return 1;
 fail:
     stats_failed++;
-    log_line("failed to decompress an entry (%lu bytes -> %lu bytes)", (unsigned long)e->compressed, (unsigned long)e->uncompressed);
+    log_line("failed to decompress an entry (method %lu, %lu bytes -> %lu bytes)", (unsigned long)e->method, (unsigned long)e->compressed, (unsigned long)e->uncompressed);
     free(compressed);
     free(data);
     return 0;
@@ -286,9 +420,14 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
         InitializeCriticalSection(&lock);
         log_file = fopen("cod2minify-hook.log", "w");
         debug = getenv("COD2MINIFY_HOOK_DEBUG") != NULL;
-        log_line(install() ? "installed: zstd (method %d)" : "not installed", METHOD_ZSTD);
+        log_line(install() ? "installed: methods %d, %d, %d, %d" : "not installed", METHOD_ZSTD, METHOD_LZMA, METHOD_ZSTD_DXT, METHOD_FLAC_WAV);
     } else if (reason == DLL_PROCESS_DETACH && log_file) {
-        log_line("decompressed %lu entries, %lu failures", stats_opened, stats_failed);
+        LARGE_INTEGER frequency;
+        QueryPerformanceFrequency(&frequency);
+        for (size_t i = 0; i < sizeof stats / sizeof *stats; i++)
+            log_line("method %lu: decoded %lu entries, %.1f MiB in %.0f ms", (unsigned long)stats[i].method, stats[i].entries,
+                     stats[i].bytes / 1048576.0, stats[i].ticks * 1000.0 / frequency.QuadPart);
+        log_line("%lu failures", stats_failed);
         fclose(log_file);
     }
     return TRUE;

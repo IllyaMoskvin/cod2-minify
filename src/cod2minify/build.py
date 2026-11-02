@@ -15,17 +15,14 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
+from cod2minify import compress
+from cod2minify.compress import METHOD_ZSTD  # noqa: F401 (re-exported for callers)
+
 _EOCD = b"PK\x05\x06"
 _CENTRAL = 0x02014B50
 _LOCAL = 0x04034B50
 METHOD_STORED = 0
 METHOD_DEFLATE = 8
-METHOD_ZSTD = 93
-
-# The game streams sounds by passing their offset in the archive straight to
-# the audio library when an entry is stored, so recompressing them breaks
-# playback. They barely shrink with zstd anyway.
-ZSTD_SKIP = ("sound/",)
 
 
 @dataclass
@@ -46,18 +43,10 @@ def _central_directory(data: bytes) -> tuple[int, int, bytes]:
     return count, offset, data[end + 22:end + 22 + comment_length]
 
 
-def _zstd_compressor():
-    try:
-        import zstandard
-    except ImportError as e:
-        raise SystemExit("zstd compression needs the zstandard package: python -m pip install zstandard") from e
-    return zstandard.ZstdCompressor(level=19)
+def _recompress(record: bytearray, header: bytearray, payload: bytes, name: str, profile: str, flac_ok: bool) -> bytes:
+    """Recompress one entry with whichever codec makes it smallest, if any.
 
-
-def _recompress(record: bytearray, header: bytearray, payload: bytes, compressor) -> bytes:
-    """Recompress one entry with zstd if that makes it smaller.
-
-    The central directory gets the zstd method; the local header says
+    The central directory gets the codec's method; the local header says
     "stored", which the hook relies on. CRC and uncompressed size don't
     change, so neither does the archive's checksum.
     """
@@ -65,25 +54,33 @@ def _recompress(record: bytearray, header: bytearray, payload: bytes, compressor
     flags, = struct.unpack_from("<H", record, 8)
     if flags & 0x08 or method not in (METHOD_STORED, METHOD_DEFLATE):
         return payload  # sizes in a data descriptor, or an unknown method: leave it alone
-    raw = zlib.decompress(payload, -15) if method == METHOD_DEFLATE else payload
-    frame = compressor.compress(raw)
-    if len(frame) >= len(payload):
+    tries = compress.candidates(name, flac_ok, profile)
+    if not tries:
         return payload
-    struct.pack_into("<H", record, 10, METHOD_ZSTD)
-    struct.pack_into("<I", record, 20, len(frame))
+    raw = zlib.decompress(payload, -15) if method == METHOD_DEFLATE else payload
+    best_method, best = None, payload
+    for candidate in tries:
+        encoded = compress.ENCODERS[candidate](raw)
+        if encoded is not None and len(encoded) < len(best):
+            best_method, best = candidate, encoded
+    if best_method is None:
+        return payload
+    struct.pack_into("<H", record, 10, best_method)
+    struct.pack_into("<I", record, 20, len(best))
     struct.pack_into("<H", header, 8, METHOD_STORED)
-    struct.pack_into("<I", header, 18, len(frame))
-    return frame
+    struct.pack_into("<I", header, 18, len(best))
+    return best
 
 
-def minify_archive(source: Path, dest: Path, keep: set[str], remove: bool = False, compress: str | None = None) -> ArchiveReport:
+def minify_archive(source: Path, dest: Path, keep: set[str], remove: bool = False,
+                   profile: str | None = None, flac_files: frozenset[str] = frozenset()) -> ArchiveReport:
     """Copy an archive, keeping data only for entries whose lowercase name is in keep.
 
     Entries not kept are cleared, or with remove, removed from the index
-    entirely. With compress="zstd", kept entries are recompressed with zstd
-    where that's smaller (the game needs the cod2minify hook to read them).
+    entirely. With a compression profile ("zstd" or "best"), kept entries are
+    recompressed where that's smaller (the game needs the cod2minify hook to
+    read them). flac_files lists sounds that are never streamed.
     """
-    compressor = _zstd_compressor() if compress == "zstd" else None
     data = source.read_bytes()
     count, offset, comment = _central_directory(data)
     local = bytearray()
@@ -111,8 +108,8 @@ def minify_archive(source: Path, dest: Path, keep: set[str], remove: bool = Fals
         if is_dir or name.lower() in keep:
             kept += not is_dir
             payload = data[header_offset + len(header):header_offset + len(header) + compressed_size]
-            if compressor and not is_dir and not name.lower().startswith(ZSTD_SKIP):
-                payload = _recompress(record, header, payload, compressor)
+            if profile and not is_dir:
+                payload = _recompress(record, header, payload, name, profile, name.lower() in flac_files)
             local += header + payload
         elif remove:
             continue
@@ -171,13 +168,10 @@ def index_signature(archive: Path) -> list[tuple[str, int, int]]:
         return [(i.filename, i.CRC, i.file_size) for i in z.infolist()]
 
 
-def verify_zstd(archive: Path) -> int:
-    """Decompress every zstd entry and check it against its CRC. Returns how many were checked."""
-    import zstandard
-
+def verify_compressed(archive: Path) -> int:
+    """Decode every recompressed entry and check it against its CRC. Returns how many were checked."""
     data = archive.read_bytes()
     count, offset, _ = _central_directory(data)
-    decompressor = zstandard.ZstdDecompressor()
     checked = 0
     for _ in range(count):
         method, = struct.unpack_from("<H", data, offset + 10)
@@ -186,22 +180,23 @@ def verify_zstd(archive: Path) -> int:
         header_offset, = struct.unpack_from("<I", data, offset + 42)
         name = data[offset + 46:offset + 46 + name_length].decode("latin-1")
         offset += 46 + name_length + extra_length + comment_length
-        if method != METHOD_ZSTD:
+        if method not in compress.DECODERS:
             continue
         local_name_length, local_extra_length = struct.unpack_from("<HH", data, header_offset + 26)
         start = header_offset + 30 + local_name_length + local_extra_length
-        raw = decompressor.decompress(data[start:start + compressed_size], max_output_size=size)
+        raw = compress.DECODERS[method](data[start:start + compressed_size], size)
         if len(raw) != size or zlib.crc32(raw) != crc:
-            raise ValueError(f"{archive.name}: {name} doesn't decompress to its original contents")
+            raise ValueError(f"{archive.name}: {name} doesn't decode to its original contents")
         checked += 1
     return checked
 
 
-def build_clear(sources: list[Path], dest: Path, keep: set[str], compress: str | None = None) -> list[ArchiveReport]:
+def build_clear(sources: list[Path], dest: Path, keep: set[str], profile: str | None = None,
+                flac_files: frozenset[str] = frozenset()) -> list[ArchiveReport]:
     """Clear unneeded data from every source archive into dest, checking each index is unchanged.
 
-    With compress="zstd", kept entries are recompressed too, and each one is
-    checked to decompress to its original contents.
+    With a compression profile, kept entries are recompressed too, and each
+    one is checked to decode to its original contents.
     """
     dest = dest.resolve()
     if any(s.resolve().parent == dest for s in sources):
@@ -210,11 +205,11 @@ def build_clear(sources: list[Path], dest: Path, keep: set[str], compress: str |
     reports = []
     for source in sorted(sources):
         target = dest / source.name
-        report = minify_archive(source, target, keep, compress=compress)
+        report = minify_archive(source, target, keep, profile=profile, flac_files=flac_files)
         if report.output_size:
             if index_signature(target) != index_signature(source):
                 raise ValueError(f"{source.name}: index changed during the build")
-            if compress == "zstd":
-                verify_zstd(target)
+            if profile:
+                verify_compressed(target)
         reports.append(report)
     return reports

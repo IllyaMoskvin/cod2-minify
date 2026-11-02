@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from cod2minify import overlay, report
+from cod2minify.aliases import AliasTable
 from cod2minify.analysis import Analyzer, Result
 from cod2minify.build import build_clear, build_remove
 from cod2minify.check import check
@@ -68,13 +69,20 @@ def cmd_build(args: argparse.Namespace) -> int:
     fs, result, _ = analyze(args.directory, args.overlay)
     keep = set(report.kept_files(fs, result))
     sources = list(fs.base)
+    flac_files = frozenset()
+    if args.compress == "best":
+        # Sounds the game loads into memory. Streamed sounds are read straight
+        # out of the archive, so they can't change.
+        rows = [row for rows in AliasTable(fs).rows.values() for row in rows]
+        streamed = {row.file.lower() for row in rows if row.streamed}
+        flac_files = frozenset(row.file.lower() for row in rows if not row.streamed) - streamed
     fs.close()
     if args.mode == "remove":
         if args.compress:
             raise SystemExit("--compress only works with --mode clear")
         reports = build_remove(sources, args.out, keep)
     else:
-        reports = build_clear(sources, args.out, keep, compress=args.compress)
+        reports = build_clear(sources, args.out, keep, profile=args.compress, flac_files=flac_files)
     mib = 2**20
     for r in reports:
         state = f"{r.output_size / mib:8.1f} MiB" if r.output_size else "   deleted"
@@ -133,8 +141,9 @@ def main(argv: list[str] | None = None) -> int:
         "remove: remove unneeded entries entirely (smaller; everyone must use the same build)",
     )
     build.add_argument(
-        "--compress", choices=("zstd",),
-        help="recompress kept files where smaller (needs the zstandard package; the game needs the cod2minify hook)",
+        "--compress", choices=("zstd", "best"),
+        help="recompress kept files where smaller: zstd everywhere, or the best codec per file type "
+        "(needs the compress extras; the game needs the cod2minify hook)",
     )
     build.set_defaults(func=cmd_build)
 

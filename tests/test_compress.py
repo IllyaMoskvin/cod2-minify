@@ -45,7 +45,7 @@ class ZstdBuildTest(unittest.TestCase):
             "drop/me.bin": b"y" * 500,
         })
         self.out = root / "out"
-        build_clear([self.source], self.out, {"images/wall.iwi", "sound/step.wav", "tiny.cfg"}, compress="zstd")
+        build_clear([self.source], self.out, {"images/wall.iwi", "sound/step.wav", "tiny.cfg"}, profile="zstd")
         self.target = self.out / "iw_00.iwd"
 
     def tearDown(self):
@@ -64,6 +64,37 @@ class ZstdBuildTest(unittest.TestCase):
 
     def test_cleared_entry_stays_cleared(self):
         self.assertNotEqual(methods(self.target)["drop/me.bin"][0], METHOD_ZSTD)
+
+
+class CodecRoundTripTest(unittest.TestCase):
+    def round_trip(self, method, raw):
+        from cod2minify import compress
+        encoded = compress.ENCODERS[method](raw)
+        self.assertIsNotNone(encoded)
+        self.assertEqual(compress.DECODERS[method](encoded, len(raw)), raw)
+
+    def test_lzma(self):
+        from cod2minify.compress import METHOD_LZMA
+        self.round_trip(METHOD_LZMA, b"".join(b"brush %d\n" % i for i in range(5000)))
+
+    @unittest.skipIf(zstandard is None, "zstandard isn't installed")
+    def test_dxt_split(self):
+        from cod2minify.compress import METHOD_ZSTD_DXT
+        for fmt, block in ((0x0B, 8), (0x0D, 16)):
+            header = b"IWi\x06" + bytes([fmt]) + bytes(0x1C - 5)
+            body = bytes((i * 7) % 251 for i in range(block * 300 + 3))  # odd tail
+            self.round_trip(METHOD_ZSTD_DXT, header + body)
+
+    def test_flac_wav(self):
+        try:
+            import numpy, soundfile  # noqa: F401
+        except ImportError:
+            self.skipTest("numpy or soundfile isn't installed")
+        from cod2minify.compress import METHOD_FLAC_WAV
+        samples = b"".join(struct.pack("<hh", (i * 37) % 2000 - 1000, -i % 300) for i in range(4000))
+        fmt = struct.pack("<HHIIHH", 1, 2, 22050, 22050 * 4, 4, 16)
+        body = b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"data" + struct.pack("<I", len(samples)) + samples + b"LIST\x04\x00\x00\x00abcd"
+        self.round_trip(METHOD_FLAC_WAV, b"RIFF" + struct.pack("<I", len(body)) + body)
 
 
 if __name__ == "__main__":
