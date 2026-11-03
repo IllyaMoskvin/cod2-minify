@@ -38,6 +38,11 @@ class DensityTest(unittest.TestCase):
         plan = density.plan_sizes({"wall": 1 / 128, "ground": 1 / 2048}, maps, sizes, 1.0)
         self.assertEqual(plan, {"images/wall.iwi": 128, "images/ground.iwi": 1024})
 
+    def test_scaled_materials_get_a_higher_target(self):
+        sizes = {"images/gun.iwi": (512, 512)}
+        plan = density.plan_sizes({"gun": 1 / 128}, {"images/gun.iwi": ["gun"]}, sizes, 1.0, scale={"gun": 2.0})
+        self.assertEqual(plan, {"images/gun.iwi": 256})
+
 
 if __name__ == "__main__":
     unittest.main()

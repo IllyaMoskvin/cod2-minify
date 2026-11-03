@@ -11,7 +11,6 @@ The "crispy" profile:
             256 px where that can't be measured. Detail maps lose levels
             until their texels match the color map's. Normal maps become
             flat and specular maps black, at 4 px.
-  models    Every model always draws its coarsest level of detail.
   sounds    WAVs above 22,050 Hz are resampled to it; MP3s are re-encoded as
             mono at 22,050 Hz (needs ffmpeg on PATH).
 
@@ -195,27 +194,6 @@ FLAT_NORMAL = {0x0B: _GRAY, 0x0C: b"\x88" * 8 + _GRAY, 0x0D: b"\x80\x80" + bytes
 BLACK = {0x0B: bytes(8), 0x0C: bytes(16), 0x0D: bytes(16)}
 
 
-# Models
-
-def coarsest_lod(data: bytes) -> bytes | None:
-    """Make a model draw its last level of detail at every distance."""
-    if len(data) < 40 or struct.unpack_from("<H", data, 0)[0] != 20:
-        return None
-    out, offset, slots = bytearray(data), 27, []
-    for _ in range(4):
-        slots.append(offset)
-        end = data.index(b"\0", offset + 4)
-        if end == offset + 4:
-            break
-        offset = end + 1
-    named = [s for s in slots if data[s + 4] != 0]
-    if len(named) < 2:
-        return None
-    for slot in named[:-1]:
-        struct.pack_into("<f", out, slot, -1.0)  # never in range
-    return bytes(out)
-
-
 # Sounds
 
 def _chunks(data: bytes) -> list[tuple[bytes, bytes]]:
@@ -308,8 +286,6 @@ class Crispy:
                 return solid_texture(data, BLACK)
             side = self.detail_caps.get(name) or self.texture_sides.get(name) or self.texture_cap
             return cap_texture(data, side)
-        if name.startswith("xmodel/"):
-            return coarsest_lod(data)
         if name.endswith(".wav"):
             return resample_wav(data, self.sound_rate)
         if name.endswith(".mp3"):

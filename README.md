@@ -77,7 +77,14 @@ hook/build/decode-check.exe build/main/*.iwd
 
 ### Lossy changes (experimental)
 
-`--modify crispy` changes kept files for a simpler look and a smaller build. Textures used on 3D surfaces (found through the materials that use them) lose mip levels above 256 px, normal maps become flat and specular maps black, every model draws its coarsest level of detail, WAVs are resampled to 22,050 Hz, and MP3s are re-encoded as mono at 22,050 Hz if `ffmpeg` is on the PATH. Menus and other 2D images are left alone. It needs `numpy` and `soxr`.
+`--modify crispy` changes kept files for a simpler look and a smaller build. It needs `numpy` and `soxr`.
+
+- Color maps used on 3D surfaces (found through the materials that use them) lose mip levels until one texel covers about the same world size everywhere: `--texel-density` texels per world unit, 1 by default, and twice that for first-person models. Densities are measured from the triangles of the kept maps and models. Textures that can't be measured are capped at 256 px.
+- Detail maps lose mip levels until their texels match the color map's.
+- Normal maps become flat and specular maps black.
+- WAVs are resampled to 22,050 Hz, and MP3s are re-encoded as mono at 22,050 Hz if `ffmpeg` is on the PATH.
+
+Menus, fonts, the HUD and skies are left alone.
 
 Modified files have new CRCs, so archive checksums change: everyone who plays together, the server included, needs the same build. Pair it with `+set r_textureMode nearest` for point-filtered textures.
 

@@ -136,16 +136,18 @@ def add_model(samples: Samples, xmodel: bytes, surfaces: bytes) -> None:
 
 
 def plan_sizes(densities: dict[str, float], color_maps: dict[str, list[str]], sizes: dict[str, tuple[int, int]],
-               target: float, smallest: int = 4) -> dict[str, int]:
+               target: float, smallest: int = 4, scale: dict[str, float] | None = None) -> dict[str, int]:
     """New larger side per texture, halving while its densest use stays at or above target texels per unit.
 
     densities: material -> texture units per world unit. color_maps:
     texture -> the materials that use it as their color map. sizes: texture
-    -> (width, height).
+    -> (width, height). scale: material -> a multiplier on the target for
+    that material (e.g. 2 for first-person models, which are seen up close).
     """
+    scale = scale or {}
     out = {}
     for texture, materials in color_maps.items():
-        measured = [densities[m] for m in materials if m in densities]
+        measured = [densities[m] / scale.get(m, 1.0) for m in materials if m in densities]
         if not measured or texture not in sizes:
             continue
         width, height = sizes[texture]
@@ -158,11 +160,18 @@ def plan_sizes(densities: dict[str, float], color_maps: dict[str, list[str]], si
     return out
 
 
+VIEWMODEL_SCALE = 2.0  # first-person models are seen up close
+
+
 def plan_for(fs, keep: set[str], target: float) -> dict[str, int]:
-    """plan_sizes for every color map used by the kept maps and models."""
+    """plan_sizes for every color map used by the kept maps and models.
+
+    Materials on first-person models (xmodel/viewmodel_*) get twice the target.
+    """
     from cod2minify.modify import material_textures, texture_size
 
     samples = Samples()
+    scale: dict[str, float] = {}
     for name in sorted(keep):
         if name.startswith("maps/mp/") and name.endswith(".d3dbsp"):
             add_bsp(samples, fs.read(name))
@@ -175,6 +184,8 @@ def plan_for(fs, keep: set[str], target: float) -> dict[str, int]:
             surfaces = f"xmodelsurfs/{lods[0][0].lower()}" if lods else None
             if surfaces in keep and surfaces in fs:
                 add_model(samples, data, fs.read(surfaces))
+                if name.startswith("xmodel/viewmodel_"):
+                    scale.update((m.lower(), VIEWMODEL_SCALE) for m in lods[0][1])
     densities = samples.medians()
     color_maps: dict[str, list[str]] = defaultdict(list)
     for material in densities:
@@ -187,4 +198,4 @@ def plan_for(fs, keep: set[str], target: float) -> dict[str, int]:
         data = fs.read(image) if image in fs else b""
         if texture_size(data) and data[5] != 5:  # skies stay as they are
             sizes[image] = struct.unpack_from("<HH", data, 6)
-    return plan_sizes(densities, color_maps, sizes, target)
+    return plan_sizes(densities, color_maps, sizes, target, scale=scale)

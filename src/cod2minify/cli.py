@@ -161,8 +161,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     build.add_argument(
         "--modify", choices=("crispy",),
-        help="make lossy changes to kept files: crispy caps textures at 256 px, flattens normal and specular maps, "
-        "draws coarse models, and resamples sounds to 22 kHz (everyone, the server included, needs the same build)",
+        help="make lossy changes to kept files: crispy sizes textures by texel density, flattens normal and specular maps, "
+        "and resamples sounds to 22 kHz (everyone, the server included, needs the same build)",
     )
     build.add_argument(
         "--texel-density", type=float, default=1.0,

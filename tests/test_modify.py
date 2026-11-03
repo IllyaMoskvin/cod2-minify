@@ -12,11 +12,6 @@ def iwi(fmt: int, width: int, height: int) -> bytes:
     return modify._write_iwi(header, width, height, levels)
 
 
-def xmodel(lods: list[tuple[float, str]]) -> bytes:
-    body = b"".join(struct.pack("<f", d) + n.encode() + b"\0" for d, n in lods)
-    return struct.pack("<H", 20) + bytes(25) + body + bytes(16)
-
-
 class TextureTest(unittest.TestCase):
     def test_cap_drops_top_levels(self):
         data = iwi(0x0B, 64, 32)
@@ -64,17 +59,6 @@ class DetailTest(unittest.TestCase):
         caps = modify.detail_caps(materials, sizes.get)
         self.assertEqual(caps, {"images/pebbles.iwi": 16, "images/grit.iwi": 16})
         self.assertEqual(modify.detail_scale(materials[0]), 16.0)
-
-
-class ModelTest(unittest.TestCase):
-    def test_finer_lods_are_never_in_range(self):
-        data = modify.coarsest_lod(xmodel([(300.0, "a0"), (1000.0, "b0"), (0.0, "c0"), (0.0, "")]))
-        self.assertEqual(struct.unpack_from("<f", data, 27)[0], -1.0)
-        self.assertEqual(struct.unpack_from("<f", data, 27 + 7)[0], -1.0)
-        self.assertEqual(struct.unpack_from("<f", data, 27 + 14)[0], 0.0)
-
-    def test_single_lod_is_left_alone(self):
-        self.assertIsNone(modify.coarsest_lod(xmodel([(0.0, "a0"), (0.0, ""), (0.0, ""), (0.0, "")])))
 
 
 class SoundTest(unittest.TestCase):
