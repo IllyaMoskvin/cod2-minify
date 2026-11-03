@@ -26,6 +26,10 @@ class TextureTest(unittest.TestCase):
         self.assertEqual([lv[0] for lv in levels], [2, 3, 4, 5, 6])
         self.assertEqual(struct.unpack_from("<I", capped, 0x0C)[0], len(capped))
 
+    def test_cap_keeps_dxt_textures_at_least_4_px(self):
+        capped = modify.cap_texture(iwi(0x0B, 256, 32), 4)
+        self.assertEqual(modify._iwi_levels(capped)[1:3], (32, 4))
+
     def test_small_textures_are_left_alone(self):
         self.assertIsNone(modify.cap_texture(iwi(0x0D, 16, 16), 256))
 
@@ -52,12 +56,12 @@ def material(textures: list[tuple[str, str]], scale: float | None) -> bytes:
 
 class DetailTest(unittest.TestCase):
     def test_detail_texels_match_the_capped_color_map(self):
-        sizes = {"images/ground.iwi": 1024, "images/wall.iwi": 128}
+        sizes = {"images/ground.iwi": 256, "images/wall.iwi": 128}  # as built
         materials = [
             material([("colorMap", "ground"), ("detailMap", "pebbles")], 16.0),
             material([("colorMap", "wall"), ("detailMap", "grit")], 8.0),
         ]
-        caps = modify.detail_caps(materials, sizes.get, 256)
+        caps = modify.detail_caps(materials, sizes.get)
         self.assertEqual(caps, {"images/pebbles.iwi": 16, "images/grit.iwi": 16})
         self.assertEqual(modify.detail_scale(materials[0]), 16.0)
 

@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from cod2minify import overlay, report
+from cod2minify import density, overlay, report
 from cod2minify.aliases import AliasTable
 from cod2minify.analysis import Analyzer, Result
 from cod2minify.build import build_clear, build_remove
@@ -80,10 +80,15 @@ def cmd_build(args: argparse.Namespace) -> int:
     modify = None
     if args.modify == "crispy":
         materials = [fs.read(name) for name in sorted(keep) if name.startswith("materials/") and name.count("/") == 1]
-        def size(image: str) -> int | None:
-            return texture_size(fs.read(image)) if image in fs else None
         crispy = Crispy(texture_roles(materials))
-        crispy.detail_caps = detail_caps(materials, size, crispy.texture_cap)
+        crispy.texture_sides = density.plan_for(fs, keep, args.texel_density)
+
+        def side(image: str) -> int | None:
+            if image in crispy.texture_sides:
+                return crispy.texture_sides[image]
+            size = texture_size(fs.read(image)) if image in fs else None
+            return min(size, crispy.texture_cap) if size else None
+        crispy.detail_caps = detail_caps(materials, side)
         modify = crispy
     fs.close()
     if args.mode == "remove":
@@ -158,6 +163,10 @@ def main(argv: list[str] | None = None) -> int:
         "--modify", choices=("crispy",),
         help="make lossy changes to kept files: crispy caps textures at 256 px, flattens normal and specular maps, "
         "draws coarse models, and resamples sounds to 22 kHz (everyone, the server included, needs the same build)",
+    )
+    build.add_argument(
+        "--texel-density", type=float, default=1.0,
+        help="with --modify crispy: texels per world unit to size textures for (default 1, Quake's texture scale)",
     )
     build.set_defaults(func=cmd_build)
 

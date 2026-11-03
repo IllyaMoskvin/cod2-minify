@@ -6,9 +6,11 @@ plays together (the server included) needs the same build.
 The "crispy" profile:
 
   textures  World and model textures, found through the materials that use
-            them. Color maps lose mip levels above 256 px, and detail maps
-            above the size where their texels match the color map's. Normal
-            maps become flat and specular maps black, at 4 px.
+            them. Color maps lose mip levels until one texel covers about the
+            same world size everywhere (see the density module), or above
+            256 px where that can't be measured. Detail maps lose levels
+            until their texels match the color map's. Normal maps become
+            flat and specular maps black, at 4 px.
   models    Every model always draws its coarsest level of detail.
   sounds    WAVs above 22,050 Hz are resampled to it; MP3s are re-encoded as
             mono at 22,050 Hz (needs ffmpeg on PATH).
@@ -63,8 +65,10 @@ def detail_scale(data: bytes) -> float | None:
     return max(x, y)
 
 
-def detail_caps(materials: list[bytes], texture_size: Callable[[str], int | None], cap: int) -> dict[str, int]:
-    """Size limits for detail maps, so their texels match the capped color map's.
+def detail_caps(materials: list[bytes], texture_size: Callable[[str], int | None]) -> dict[str, int]:
+    """Size limits for detail maps, so their texels match the color map's.
+
+    texture_size gives each color map's larger side as it will be built.
 
     Shaders add the detail map, sampled at the color map's coordinates times
     detailScale, to the color map. Capped at (color size / scale), each
@@ -72,6 +76,7 @@ def detail_caps(materials: list[bytes], texture_size: Callable[[str], int | None
     of the detail map showing as fine noise over coarse color.
     """
     caps: dict[str, int] = {}
+    cap = 1 << 16
     colors: set[str] = set()
     for data in materials:
         textures = material_textures(data)
@@ -82,7 +87,7 @@ def detail_caps(materials: list[bytes], texture_size: Callable[[str], int | None
         size = texture_size(color) if color else None
         if not details or not scale or not size:
             continue
-        limit = 1 << max(0, int(min(size, cap) / scale).bit_length() - 1)
+        limit = 1 << max(0, int(size / scale).bit_length() - 1)
         for image in details:
             caps[image] = min(caps.get(image, cap), limit)
     return {image: limit for image, limit in caps.items() if image not in colors}
@@ -165,8 +170,9 @@ def cap_texture(data: bytes, cap: int) -> bytes | None:
     if not parsed:
         return None
     _, width, height, levels = parsed
+    # DXT textures need at least 4x4 at the top level.
     drop = 0
-    while max(width >> drop, height >> drop) > cap and drop + 1 < len(levels):
+    while max(width >> drop, height >> drop) > cap and min(width >> drop, height >> drop) >= 8:
         drop += 1
     if not drop:
         return None
@@ -286,6 +292,7 @@ def reencode_mp3(data: bytes, rate: int, bitrate: str = "48k") -> bytes | None:
 class Crispy:
     roles: dict[str, set[int]] = field(default_factory=dict)
     detail_caps: dict[str, int] = field(default_factory=dict)
+    texture_sides: dict[str, int] = field(default_factory=dict)  # from texel density; see the density module
     texture_cap: int = 256
     sound_rate: int = 22050
 
@@ -299,7 +306,8 @@ class Crispy:
                 return solid_texture(data, FLAT_NORMAL)
             if roles == {SEMANTIC_SPECULAR}:
                 return solid_texture(data, BLACK)
-            return cap_texture(data, self.detail_caps.get(name, self.texture_cap))
+            side = self.detail_caps.get(name) or self.texture_sides.get(name) or self.texture_cap
+            return cap_texture(data, side)
         if name.startswith("xmodel/"):
             return coarsest_lod(data)
         if name.endswith(".wav"):

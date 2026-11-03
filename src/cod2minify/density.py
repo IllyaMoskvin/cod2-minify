@@ -1,0 +1,190 @@
+"""Texel density: how many texels of each texture cover one world unit.
+
+Maps and models both store texture coordinates per vertex. Comparing each
+triangle's area in texture space with its area in the world gives the
+texture's density on that triangle. Sizing every texture so its densest use
+lands near one target gives the whole game a consistent pixel size.
+
+Positions in skinned models are relative to each vertex's bone. Bones move
+rigidly, so triangles whose vertices share a bone keep their true area;
+the others are skipped.
+"""
+
+from __future__ import annotations
+
+import struct
+from collections import defaultdict
+
+import numpy as np
+
+from cod2minify.formats import _cstr
+
+_VERTEX = np.dtype([("xyz", "<f4", 3), ("normal", "<f4", 3), ("color", "u1", 4), ("st", "<f4", 2),
+                    ("lightmap", "<f4", 2), ("tangent", "<f4", 3), ("binormal", "<f4", 3)])
+_SOUP = np.dtype([("material", "<u2"), ("lightmap", "<u2"), ("first_vertex", "<u4"), ("vertices", "<u2"),
+                  ("indices", "<u2"), ("first_index", "<u4")])
+
+
+class Samples:
+    """Per-triangle densities (texture units per world unit) and areas, by material."""
+
+    def __init__(self) -> None:
+        self._data: dict[str, tuple[list, list]] = defaultdict(lambda: ([], []))
+
+    def add(self, material: str, positions: np.ndarray, coords: np.ndarray) -> None:
+        """positions: (n, 3, 3) triangle corners; coords: (n, 3, 2) their texture coordinates."""
+        if not len(positions):
+            return
+        p, st = positions.astype(np.float64), coords.astype(np.float64)
+        area = 0.5 * np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1)
+        e1, e2 = st[:, 1] - st[:, 0], st[:, 2] - st[:, 0]
+        texture_area = 0.5 * np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0])
+        ok = (area > 1e-4) & (texture_area > 0)
+        if ok.any():
+            densities, areas = self._data[material.lower()]
+            densities.append(np.sqrt(texture_area[ok] / area[ok]))
+            areas.append(area[ok])
+
+    def medians(self) -> dict[str, float]:
+        """Area-weighted median density per material."""
+        out = {}
+        for material, (densities, areas) in self._data.items():
+            d, a = np.concatenate(densities), np.concatenate(areas)
+            order = np.argsort(d)
+            cumulative = np.cumsum(a[order])
+            out[material] = float(d[order][np.searchsorted(cumulative, cumulative[-1] / 2)])
+        return out
+
+
+def add_bsp(samples: Samples, data: bytes) -> None:
+    """Every triangle in a map, by material."""
+    lumps = [struct.unpack_from("<II", data, 8 + 8 * i) for i in range(39)]
+    (materials_size, materials_at), soups_lump, vertices_lump, indices_lump = lumps[0], lumps[7], lumps[8], lumps[9]
+    names = [data[materials_at + 72 * i:materials_at + 72 * i + 64].split(b"\0")[0].decode("latin-1")
+             for i in range(materials_size // 72)]
+    soups = np.frombuffer(data, _SOUP, soups_lump[0] // _SOUP.itemsize, soups_lump[1])
+    vertices = np.frombuffer(data, _VERTEX, vertices_lump[0] // _VERTEX.itemsize, vertices_lump[1])
+    indices = np.frombuffer(data, "<u2", indices_lump[0] // 2, indices_lump[1])
+    for soup in soups:
+        start = soup["first_index"]
+        triangles = (indices[start:start + soup["indices"]].astype(np.int64) + soup["first_vertex"]).reshape(-1, 3)
+        samples.add(names[soup["material"]], vertices["xyz"][triangles], vertices["st"][triangles])
+
+
+def read_surfaces(data: bytes) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    """Each surface of an xmodelsurfs file as (coords, positions, bones, triangles)."""
+    offset, out = 4, []
+    for _ in range(struct.unpack_from("<H", data, 2)[0]):
+        _, vertex_count, triangle_count, bone = struct.unpack_from("<BHHh", data, offset)
+        offset += 7
+        skinned = bone == -1
+        if skinned:
+            offset += 2
+        coords, positions = np.zeros((vertex_count, 2)), np.zeros((vertex_count, 3))
+        bones = np.full(vertex_count, bone)
+        for v in range(vertex_count):
+            # normal, color, coords, binormal, tangent; then (if skinned) weights and bone; then position
+            coords[v] = struct.unpack_from("<ff", data, offset + 16)
+            offset += 48
+            weights = 0
+            if skinned:
+                weights, bones[v] = struct.unpack_from("<BH", data, offset)
+                offset += 3
+            positions[v] = struct.unpack_from("<fff", data, offset)
+            offset += 12
+            if weights:
+                offset += 1 + 16 * weights
+        triangles = np.frombuffer(data, "<u2", 3 * triangle_count, offset).reshape(-1, 3).astype(np.int64)
+        offset += 6 * triangle_count
+        out.append((coords, positions, bones, triangles))
+    if offset != len(data):
+        raise ValueError("xmodelsurfs didn't parse to its end")
+    return out
+
+
+def xmodel_lods(data: bytes) -> list[tuple[str, list[str]]]:
+    """(geometry name, material per surface) for each level of detail."""
+    offset, names = 27, []
+    for _ in range(4):
+        name, offset = _cstr(data, offset + 4)
+        names.append(name)
+    _, collision_count = struct.unpack_from("<iI", data, offset)
+    offset += 8
+    for _ in range(collision_count):
+        (triangles,) = struct.unpack_from("<I", data, offset)
+        offset += 4 + 48 * triangles + 36
+    out = []
+    for name in [n for n in names if n]:
+        (count,) = struct.unpack_from("<H", data, offset)
+        offset += 2
+        materials = []
+        for _ in range(count):
+            material, offset = _cstr(data, offset)
+            materials.append(material)
+        out.append((name, materials))
+    return out
+
+
+def add_model(samples: Samples, xmodel: bytes, surfaces: bytes) -> None:
+    """The finest level of detail of a model, by material."""
+    lods = xmodel_lods(xmodel)
+    if not lods:
+        return
+    for (coords, positions, bones, triangles), material in zip(read_surfaces(surfaces), lods[0][1]):
+        rigid = (bones[triangles[:, 0]] == bones[triangles[:, 1]]) & (bones[triangles[:, 1]] == bones[triangles[:, 2]])
+        samples.add(material, positions[triangles[rigid]], coords[triangles[rigid]])
+
+
+def plan_sizes(densities: dict[str, float], color_maps: dict[str, list[str]], sizes: dict[str, tuple[int, int]],
+               target: float, smallest: int = 4) -> dict[str, int]:
+    """New larger side per texture, halving while its densest use stays at or above target texels per unit.
+
+    densities: material -> texture units per world unit. color_maps:
+    texture -> the materials that use it as their color map. sizes: texture
+    -> (width, height).
+    """
+    out = {}
+    for texture, materials in color_maps.items():
+        measured = [densities[m] for m in materials if m in densities]
+        if not measured or texture not in sizes:
+            continue
+        width, height = sizes[texture]
+        side = max(width, height)
+        texels = max(measured) * (width * height) ** 0.5  # texels per unit at full size
+        new = side
+        while new > smallest and texels * (new / 2) / side >= target:
+            new //= 2
+        out[texture] = new
+    return out
+
+
+def plan_for(fs, keep: set[str], target: float) -> dict[str, int]:
+    """plan_sizes for every color map used by the kept maps and models."""
+    from cod2minify.modify import material_textures, texture_size
+
+    samples = Samples()
+    for name in sorted(keep):
+        if name.startswith("maps/mp/") and name.endswith(".d3dbsp"):
+            add_bsp(samples, fs.read(name))
+        elif name.startswith("xmodel/") and name in fs:
+            data = fs.read(name)
+            try:
+                lods = xmodel_lods(data)
+            except (struct.error, ValueError):
+                continue
+            surfaces = f"xmodelsurfs/{lods[0][0].lower()}" if lods else None
+            if surfaces in keep and surfaces in fs:
+                add_model(samples, data, fs.read(surfaces))
+    densities = samples.medians()
+    color_maps: dict[str, list[str]] = defaultdict(list)
+    for material in densities:
+        if f"materials/{material}" in fs:
+            for slot, image in material_textures(fs.read(f"materials/{material}")):
+                if slot == "colorMap":
+                    color_maps[image].append(material)
+    sizes = {}
+    for image in color_maps:
+        data = fs.read(image) if image in fs else b""
+        if texture_size(data) and data[5] != 5:  # skies stay as they are
+            sizes[image] = struct.unpack_from("<HH", data, 6)
+    return plan_sizes(densities, color_maps, sizes, target)
