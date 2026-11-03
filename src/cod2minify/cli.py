@@ -11,7 +11,7 @@ from cod2minify.aliases import AliasTable
 from cod2minify.analysis import Analyzer, Result
 from cod2minify.build import build_clear, build_remove
 from cod2minify.check import check
-from cod2minify.modify import Crispy, detail_caps, texture_roles, texture_size
+from cod2minify.modify import Crispy, detail_caps, texture_roles, texture_size, xmodel_lod_names
 from cod2minify.roots import add_stock_roots
 from cod2minify.vfs import FileSystem
 
@@ -66,6 +66,20 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     return 0
 
 
+def coarser_lods(fs: FileSystem, keep: set[str]) -> set[str]:
+    """Geometry that only the coarser levels of detail of kept models use."""
+    finest, coarser = set(), set()
+    for name in keep:
+        if name.startswith("xmodel/") and name in fs:
+            try:
+                lods = [f"xmodelsurfs/{lod.lower()}" for lod in xmodel_lod_names(fs.read(name))]
+            except (ValueError, IndexError):
+                continue
+            finest.update(lods[:1])
+            coarser.update(lods[1:])
+    return coarser - finest
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     fs, result, _ = analyze(args.directory, args.overlay)
     keep = set(report.kept_files(fs, result))
@@ -89,6 +103,8 @@ def cmd_build(args: argparse.Namespace) -> int:
             size = texture_size(fs.read(image)) if image in fs else None
             return min(size, crispy.texture_cap) if size else None
         crispy.detail_caps = detail_caps(materials, side)
+        if crispy.single_lod:
+            keep -= coarser_lods(fs, keep)
         modify = crispy
     fs.close()
     if args.mode == "remove":

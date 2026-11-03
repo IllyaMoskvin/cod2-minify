@@ -61,6 +61,30 @@ class DetailTest(unittest.TestCase):
         self.assertEqual(modify.detail_scale(materials[0]), 16.0)
 
 
+def xmodel(lods: list[tuple[float, str]], materials: list[list[str]], tail: bytes = b"bounds") -> bytes:
+    """A model with the given LOD slots, no collision data and a material list per named LOD."""
+    out = struct.pack("<H", 20) + bytes(25)
+    out += b"".join(struct.pack("<f", d) + n.encode() + b"\0" for d, n in lods)
+    out += struct.pack("<iI", 0, 0)
+    for names in materials:
+        out += struct.pack("<H", len(names)) + b"".join(m.encode() + b"\0" for m in names)
+    return out + tail
+
+
+class ModelTest(unittest.TestCase):
+    def test_single_lod_keeps_the_finest(self):
+        data = xmodel([(300.0, "crate_hi"), (2000.0, "crate_lo"), (0.0, ""), (0.0, "")], [["wood", "metal"], ["wood"]])
+        out = modify.single_lod(data)
+        self.assertEqual(modify.xmodel_lod_names(out), ["crate_hi"])
+        slots, _, _, lists = modify._xmodel_layout(out)
+        self.assertEqual(slots[0], (2000.0, "crate_hi"))
+        self.assertEqual(out[lists[0][0]:lists[0][1]], struct.pack("<H", 2) + b"wood\0metal\0")
+        self.assertTrue(out.endswith(b"bounds"))
+
+    def test_single_lod_models_are_left_alone(self):
+        self.assertIsNone(modify.single_lod(xmodel([(0.0, "a"), (0.0, ""), (0.0, ""), (0.0, "")], [["m"]])))
+
+
 class SoundTest(unittest.TestCase):
     def setUp(self):
         try:

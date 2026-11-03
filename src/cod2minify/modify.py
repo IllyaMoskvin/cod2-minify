@@ -194,6 +194,57 @@ FLAT_NORMAL = {0x0B: _GRAY, 0x0C: b"\x88" * 8 + _GRAY, 0x0D: b"\x80\x80" + bytes
 BLACK = {0x0B: bytes(8), 0x0C: bytes(16), 0x0D: bytes(16)}
 
 
+# Models
+
+def _xmodel_layout(data: bytes) -> tuple[list[tuple[float, str]], int, int, list[tuple[int, int]]]:
+    """(LOD slots as (distance, name), end of the slots, end of the collision data,
+    (start, end) of each named LOD's material list)."""
+    offset, slots = 27, []
+    for _ in range(4):
+        (distance,) = struct.unpack_from("<f", data, offset)
+        end = data.index(b"\0", offset + 4)
+        slots.append((distance, data[offset + 4:end].decode("latin-1")))
+        offset = end + 1
+    slots_end = offset
+    _, count = struct.unpack_from("<iI", data, offset)
+    offset += 8
+    for _ in range(count):
+        (triangles,) = struct.unpack_from("<I", data, offset)
+        offset += 4 + 48 * triangles + 36
+    collision_end, lists = offset, []
+    for _ in [name for _, name in slots if name]:
+        start = offset
+        (materials,) = struct.unpack_from("<H", data, offset)
+        offset += 2
+        for _ in range(materials):
+            offset = data.index(b"\0", offset) + 1
+        lists.append((start, offset))
+    return slots, slots_end, collision_end, lists
+
+
+def xmodel_lod_names(data: bytes) -> list[str]:
+    """The geometry (xmodelsurfs) names of a model's levels of detail, finest first."""
+    return [name for _, name in _xmodel_layout(data)[0] if name]
+
+
+def single_lod(data: bytes) -> bytes | None:
+    """Keep only a model's finest level of detail.
+
+    The game is played with every model at its finest LOD (the community
+    patch's ForceMaxDetail), so the others are never drawn. The remaining LOD
+    takes over the last one's distance, so models that fade out at a
+    distance still do.
+    """
+    if len(data) < 40 or struct.unpack_from("<H", data, 0)[0] != 20:
+        return None
+    slots, slots_end, collision_end, lists = _xmodel_layout(data)
+    named = [(d, n) for d, n in slots if n]
+    if len(named) < 2:
+        return None
+    header = struct.pack("<f", named[-1][0]) + named[0][1].encode("latin-1") + b"\0" + (bytes(4) + b"\0") * 3
+    return (data[:27] + header + data[slots_end:collision_end] + data[lists[0][0]:lists[0][1]] + data[lists[-1][1]:])
+
+
 # Sounds
 
 def _chunks(data: bytes) -> list[tuple[bytes, bytes]]:
@@ -273,6 +324,7 @@ class Crispy:
     texture_sides: dict[str, int] = field(default_factory=dict)  # from texel density; see the density module
     texture_cap: int = 256
     sound_rate: int = 22050
+    single_lod: bool = True
 
     def __call__(self, name: str, data: bytes) -> bytes | None:
         """The modified file, or None to keep it as it is."""
@@ -286,6 +338,8 @@ class Crispy:
                 return solid_texture(data, BLACK)
             side = self.detail_caps.get(name) or self.texture_sides.get(name) or self.texture_cap
             return cap_texture(data, side)
+        if name.startswith("xmodel/") and self.single_lod:
+            return single_lod(data)
         if name.endswith(".wav"):
             return resample_wav(data, self.sound_rate)
         if name.endswith(".mp3"):
