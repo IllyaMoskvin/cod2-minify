@@ -36,6 +36,32 @@ class TextureTest(unittest.TestCase):
         self.assertEqual(levels[0], modify.FLAT_NORMAL[0x0D])
 
 
+def material(textures: list[tuple[str, str]], scale: float | None) -> bytes:
+    """A material with the given (slot, image) textures and an optional detailScale."""
+    strings = bytearray()
+    def string(text: str) -> int:
+        strings.extend(text.encode() + b"\0")
+        return 0x80 + len(strings) - len(text) - 1
+    entries = b"".join(struct.pack("<III", string(slot), 0x200, string(image)) for slot, image in textures)
+    constant = struct.pack("<I", string("detailScale")) + struct.pack("<4f", scale, scale, 0, 0) if scale else b""
+    head = bytearray(0x40)
+    struct.pack_into("<HHII", head, 0x34, len(textures), 0, 0, 0x40)
+    body = bytes(head) + entries + constant
+    return body + bytes(0x80 - len(body)) + bytes(strings)
+
+
+class DetailTest(unittest.TestCase):
+    def test_detail_texels_match_the_capped_color_map(self):
+        sizes = {"images/ground.iwi": 1024, "images/wall.iwi": 128}
+        materials = [
+            material([("colorMap", "ground"), ("detailMap", "pebbles")], 16.0),
+            material([("colorMap", "wall"), ("detailMap", "grit")], 8.0),
+        ]
+        caps = modify.detail_caps(materials, sizes.get, 256)
+        self.assertEqual(caps, {"images/pebbles.iwi": 16, "images/grit.iwi": 16})
+        self.assertEqual(modify.detail_scale(materials[0]), 16.0)
+
+
 class ModelTest(unittest.TestCase):
     def test_finer_lods_are_never_in_range(self):
         data = modify.coarsest_lod(xmodel([(300.0, "a0"), (1000.0, "b0"), (0.0, "c0"), (0.0, "")]))

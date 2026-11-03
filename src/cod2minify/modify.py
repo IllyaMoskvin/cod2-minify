@@ -6,7 +6,8 @@ plays together (the server included) needs the same build.
 The "crispy" profile:
 
   textures  World and model textures, found through the materials that use
-            them. Color and detail maps lose mip levels above 256 px. Normal
+            them. Color maps lose mip levels above 256 px, and detail maps
+            above the size where their texels match the color map's. Normal
             maps become flat and specular maps black, at 4 px.
   models    Every model always draws its coarsest level of detail.
   sounds    WAVs above 22,050 Hz are resampled to it; MP3s are re-encoded as
@@ -23,6 +24,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 IWI_HEADER = 0x1C
 DXT_BLOCK = {0x0B: 8, 0x0C: 16, 0x0D: 16}
@@ -35,6 +37,62 @@ SEMANTIC_SPECULAR = 4
 
 def _cstr(data: bytes, offset: int) -> str:
     return data[offset:data.index(b"\0", offset)].decode("latin-1")
+
+
+def material_textures(data: bytes) -> list[tuple[str, str]]:
+    """(slot name, image path) for each texture a material samples, e.g. ("detailMap", "images/x.iwi")."""
+    if len(data) < 0x40:
+        return []
+    count, _, _, table = struct.unpack_from("<HHII", data, 0x34)
+    out = []
+    for i in range(count):
+        slot, _, image = struct.unpack_from("<III", data, table + 12 * i)
+        name = _cstr(data, image).lower()
+        if not name.startswith("$"):
+            out.append((_cstr(data, slot), f"images/{name}.iwi"))
+    return out
+
+
+def detail_scale(data: bytes) -> float | None:
+    """How many times the detail map repeats across the color map (the larger of x and y)."""
+    name = data.find(b"detailScale\0")
+    at = data.find(struct.pack("<I", name)) if name > 0 else -1
+    if at < 0:
+        return None
+    x, y = struct.unpack_from("<ff", data, at + 4)
+    return max(x, y)
+
+
+def detail_caps(materials: list[bytes], texture_size: Callable[[str], int | None], cap: int) -> dict[str, int]:
+    """Size limits for detail maps, so their texels match the capped color map's.
+
+    Shaders add the detail map, sampled at the color map's coordinates times
+    detailScale, to the color map. Capped at (color size / scale), each
+    detail texel covers exactly one color texel, so the two line up instead
+    of the detail map showing as fine noise over coarse color.
+    """
+    caps: dict[str, int] = {}
+    colors: set[str] = set()
+    for data in materials:
+        textures = material_textures(data)
+        colors.update(image for slot, image in textures if slot == "colorMap")
+        details = [image for slot, image in textures if slot == "detailMap"]
+        scale = detail_scale(data)
+        color = next((image for slot, image in textures if slot == "colorMap"), None)
+        size = texture_size(color) if color else None
+        if not details or not scale or not size:
+            continue
+        limit = 1 << max(0, int(min(size, cap) / scale).bit_length() - 1)
+        for image in details:
+            caps[image] = min(caps.get(image, cap), limit)
+    return {image: limit for image, limit in caps.items() if image not in colors}
+
+
+def texture_size(data: bytes) -> int | None:
+    """The larger side of a texture, from its header."""
+    if len(data) < IWI_HEADER or data[:3] != b"IWi":
+        return None
+    return max(struct.unpack_from("<HH", data, 6))
 
 
 def texture_roles(materials: list[bytes]) -> dict[str, set[int]]:
@@ -227,6 +285,7 @@ def reencode_mp3(data: bytes, rate: int, bitrate: str = "48k") -> bytes | None:
 @dataclass
 class Crispy:
     roles: dict[str, set[int]] = field(default_factory=dict)
+    detail_caps: dict[str, int] = field(default_factory=dict)
     texture_cap: int = 256
     sound_rate: int = 22050
 
@@ -240,7 +299,7 @@ class Crispy:
                 return solid_texture(data, FLAT_NORMAL)
             if roles == {SEMANTIC_SPECULAR}:
                 return solid_texture(data, BLACK)
-            return cap_texture(data, self.texture_cap)
+            return cap_texture(data, self.detail_caps.get(name, self.texture_cap))
         if name.startswith("xmodel/"):
             return coarsest_lod(data)
         if name.endswith(".wav"):

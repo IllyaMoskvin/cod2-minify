@@ -11,7 +11,7 @@ from cod2minify.aliases import AliasTable
 from cod2minify.analysis import Analyzer, Result
 from cod2minify.build import build_clear, build_remove
 from cod2minify.check import check
-from cod2minify.modify import Crispy, texture_roles
+from cod2minify.modify import Crispy, detail_caps, texture_roles, texture_size
 from cod2minify.roots import add_stock_roots
 from cod2minify.vfs import FileSystem
 
@@ -80,7 +80,11 @@ def cmd_build(args: argparse.Namespace) -> int:
     modify = None
     if args.modify == "crispy":
         materials = [fs.read(name) for name in sorted(keep) if name.startswith("materials/") and name.count("/") == 1]
-        modify = Crispy(texture_roles(materials))
+        def size(image: str) -> int | None:
+            return texture_size(fs.read(image)) if image in fs else None
+        crispy = Crispy(texture_roles(materials))
+        crispy.detail_caps = detail_caps(materials, size, crispy.texture_cap)
+        modify = crispy
     fs.close()
     if args.mode == "remove":
         if args.compress or args.modify:
