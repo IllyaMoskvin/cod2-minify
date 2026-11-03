@@ -11,6 +11,7 @@ from cod2minify.aliases import AliasTable
 from cod2minify.analysis import Analyzer, Result
 from cod2minify.build import build_clear, build_remove
 from cod2minify.check import check
+from cod2minify.models import Simplifier
 from cod2minify.modify import Crispy, detail_caps, texture_roles, texture_size, xmodel_lod_names
 from cod2minify.roots import add_stock_roots
 from cod2minify.vfs import FileSystem
@@ -80,6 +81,22 @@ def coarser_lods(fs: FileSystem, keep: set[str]) -> set[str]:
     return coarser - finest
 
 
+def model_errors(fs: FileSystem, keep: set[str], error: float) -> dict[str, float]:
+    """The error to simplify each kept model's finest geometry to; half for first-person models."""
+    out: dict[str, float] = {}
+    for name in keep:
+        if name.startswith("xmodel/") and name in fs:
+            try:
+                lods = xmodel_lod_names(fs.read(name))
+            except (ValueError, IndexError):
+                continue
+            surfaces = f"xmodelsurfs/{lods[0].lower()}" if lods else None
+            if surfaces in keep:
+                limit = error / 2 if name.startswith("xmodel/viewmodel_") else error
+                out[surfaces] = min(out.get(surfaces, limit), limit)
+    return out
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     fs, result, _ = analyze(args.directory, args.overlay)
     keep = set(report.kept_files(fs, result))
@@ -105,6 +122,9 @@ def cmd_build(args: argparse.Namespace) -> int:
         crispy.detail_caps = detail_caps(materials, side)
         if crispy.single_lod:
             keep -= coarser_lods(fs, keep)
+        if args.model_error > 0:
+            crispy.model_errors = model_errors(fs, keep, args.model_error)
+            crispy.simplifier = Simplifier()
         modify = crispy
     fs.close()
     if args.mode == "remove":
@@ -183,6 +203,11 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument(
         "--texel-density", type=float, default=1.0,
         help="with --modify crispy: texels per world unit to size textures for (default 1, Quake's texture scale)",
+    )
+    build.add_argument(
+        "--model-error", type=float, default=2.0,
+        help="with --modify crispy: simplify models to this geometric error in world units, half that for "
+        "first-person models (default 2; 0 to keep models as they are; needs simplify/build/simplify.exe)",
     )
     build.set_defaults(func=cmd_build)
 

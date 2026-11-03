@@ -11,6 +11,8 @@ The "crispy" profile:
             256 px where that can't be measured. Detail maps lose levels
             until their texels match the color map's. Normal maps become
             flat and specular maps black, at 4 px.
+  models    Each model keeps only its finest level of detail, simplified
+            to a fixed geometric error (see the models module).
   sounds    WAVs above 22,050 Hz are resampled to it; MP3s are re-encoded as
             mono at 22,050 Hz (needs ffmpeg on PATH).
 
@@ -325,6 +327,8 @@ class Crispy:
     texture_cap: int = 256
     sound_rate: int = 22050
     single_lod: bool = True
+    model_errors: dict[str, float] = field(default_factory=dict)  # xmodelsurfs -> error in world units
+    simplifier: object = None  # a models.Simplifier, when model_errors is set
 
     def __call__(self, name: str, data: bytes) -> bytes | None:
         """The modified file, or None to keep it as it is."""
@@ -338,6 +342,9 @@ class Crispy:
                 return solid_texture(data, BLACK)
             side = self.detail_caps.get(name) or self.texture_sides.get(name) or self.texture_cap
             return cap_texture(data, side)
+        if name in self.model_errors and self.simplifier:
+            simplified = self.simplifier.simplify_file(data, self.model_errors[name])
+            return simplified if len(simplified) < len(data) else None
         if name.startswith("xmodel/") and self.single_lod:
             return single_lod(data)
         if name.endswith(".wav"):

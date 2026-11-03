@@ -82,11 +82,18 @@ hook/build/decode-check.exe build/main/*.iwd
 - Color maps used on 3D surfaces (found through the materials that use them) lose mip levels until one texel covers about the same world size everywhere: `--texel-density` texels per world unit, 1 by default, and twice that for first-person models. Densities are measured from the triangles of the kept maps and models. Textures that can't be measured are capped at 256 px.
 - Detail maps lose mip levels until their texels match the color map's.
 - Normal maps become flat and specular maps black.
+- Models keep only their finest level of detail, which is all the game draws with the community patch's `ForceMaxDetail`, and are simplified to a fixed geometric error: `--model-error` world units, 2 by default, and half that for first-person models (0 keeps models as they are). Texture coordinates count towards the error, so texture mapping doesn't stretch; open borders are locked, so parts don't come apart; parts small enough to vanish are kept as they were; skinned models are simplified one bone at a time.
 - WAVs are resampled to 22,050 Hz, and MP3s are re-encoded as mono at 22,050 Hz if `ffmpeg` is on the PATH.
 
 Menus, fonts, the HUD and skies are left alone.
 
 Modified files have new CRCs, so archive checksums change: everyone who plays together, the server included, needs the same build. Pair it with `+set r_textureMode nearest` for point-filtered textures.
+
+Model simplification uses [meshoptimizer](https://github.com/zeux/meshoptimizer) through a small helper, built with a 32-bit MinGW-w64 toolchain (it downloads meshoptimizer on first build):
+
+```
+simplify/build.sh
+```
 
 ### Checking a build in game
 
