@@ -85,6 +85,40 @@ class ModelTest(unittest.TestCase):
         self.assertIsNone(modify.single_lod(xmodel([(0.0, "a"), (0.0, ""), (0.0, ""), (0.0, "")], [["m"]])))
 
 
+class MapTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            import numpy  # noqa: F401
+        except ImportError:
+            self.skipTest("numpy isn't installed")
+
+    def test_flatten_lightmaps_blends_coefficients(self):
+        page = bytearray(modify.LIGHTMAP_PAGE)
+        page[0:4] = bytes([200, 10, 10, 10])  # first red texel
+        page[modify.LIGHTMAP_PAGE // 4:modify.LIGHTMAP_PAGE // 4 + 4] = bytes([0, 255, 255, 255])  # first green texel
+        page[-1] = 255  # sun visibility
+        lumps = [(0, 0)] * 39
+        lumps[modify.BSP_LIGHTMAPS] = (len(page), 8 + 8 * 39)
+        data = b"IBSP" + struct.pack("<I", 4) + b"".join(struct.pack("<II", *lump) for lump in lumps) + page
+        out = modify.flatten_lightmaps(data)
+        self.assertEqual(len(out), len(data))
+        lightmaps = out[8 + 8 * 39:]
+        self.assertEqual(lightmaps[0:4], bytes([191]) * 4)
+        self.assertEqual(lightmaps[modify.LIGHTMAP_PAGE // 4:modify.LIGHTMAP_PAGE // 4 + 4], bytes([12]) * 4)
+        self.assertEqual(lightmaps[3 * modify.LIGHTMAP_PAGE // 4:], page[3 * modify.LIGHTMAP_PAGE // 4:])
+
+    def test_drop_tangents_keeps_the_rest_of_each_vertex(self):
+        vertices = bytes(range(modify.BSP_VERTEX)) * 2
+        lumps = [(0, 0)] * 39
+        lumps[modify.BSP_VERTICES] = (len(vertices), 8 + 8 * 39)
+        data = b"IBSP" + struct.pack("<I", 4) + b"".join(struct.pack("<II", *lump) for lump in lumps) + vertices
+        out = modify.drop_tangents(data)[8 + 8 * 39:]
+        self.assertEqual(out, (bytes(range(44)) + bytes(24)) * 2)
+
+    def test_flatten_lightmaps_skips_other_files(self):
+        self.assertIsNone(modify.flatten_lightmaps(b"RIFF" + bytes(400)))
+
+
 class SoundTest(unittest.TestCase):
     def setUp(self):
         try:

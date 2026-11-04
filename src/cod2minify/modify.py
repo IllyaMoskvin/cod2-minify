@@ -13,6 +13,8 @@ The "crispy" profile:
             flat and specular maps black, at 4 px.
   models    Each model keeps only its finest level of detail, simplified
             to a fixed geometric error (see the models module).
+  maps      Directional lightmaps become plain ones, and vertices lose their
+            tangents: with flat normal maps, both look the same.
   sounds    WAVs above 22,050 Hz are resampled to it; MP3s are re-encoded as
             mono at 22,050 Hz (needs ffmpeg on PATH).
 
@@ -247,6 +249,64 @@ def single_lod(data: bytes) -> bytes | None:
     return (data[:27] + header + data[slots_end:collision_end] + data[lists[0][0]:lists[0][1]] + data[lists[-1][1]:])
 
 
+# Maps
+
+BSP_LIGHTMAPS = 1  # lump index
+LIGHTMAP_PAGE = 4 << 20  # R, G and B coefficients (512 x 512 x 4 each), then sun visibility (1024 x 1024)
+# What the shader weighs the four coefficients by for a flat normal: the
+# engine's $lightmapweights texture, sampled at its center.
+FLAT_WEIGHTS = (0.9537, 0.0154, 0.0154, 0.0154)
+
+
+def flatten_lightmaps(data: bytes) -> bytes | None:
+    """Collapse a map's directional lightmaps to plain ones.
+
+    Each lightmap texel stores four coefficients per color channel, and the
+    shader blends them by the normal map. With flat normal maps the blend is
+    the same everywhere, so every coefficient can take the blended value: the
+    weights add up to one, so the result is the same whatever the normal, and
+    the repeated bytes compress far better.
+    """
+    if data[:4] != b"IBSP" or len(data) < 16 + 8 * BSP_LIGHTMAPS:
+        return None
+    length, offset = struct.unpack_from("<II", data, 8 + 8 * BSP_LIGHTMAPS)
+    if not length or length % LIGHTMAP_PAGE:
+        return None
+    import numpy as np
+    out = bytearray(data)
+    weights = np.array(FLAT_WEIGHTS)
+    for page in range(offset, offset + length, LIGHTMAP_PAGE):
+        for channel in range(3):
+            at = page + channel * (LIGHTMAP_PAGE // 4)
+            coefficients = np.frombuffer(data, np.uint8, LIGHTMAP_PAGE // 4, at).reshape(-1, 4)
+            blended = np.clip(np.rint(coefficients @ weights), 0, 255).astype(np.uint8)
+            out[at:at + LIGHTMAP_PAGE // 4] = np.repeat(blended, 4).tobytes()
+    return bytes(out)
+
+
+BSP_VERTICES = 8  # lump index
+BSP_VERTEX = 68  # position, normal, color, texture and lightmap coordinates, tangent, binormal
+VERTEX_TANGENTS = slice(44, 68)
+
+
+def drop_tangents(data: bytes) -> bytes | None:
+    """Zero the tangents and binormals of a map's vertices.
+
+    The shaders only use them to bend the vertex normal by the normal map
+    (and for distortion, which no map surface uses). With flat normal maps,
+    the normal comes out the same, and the zeros compress far better.
+    """
+    if data[:4] != b"IBSP" or len(data) < 16 + 8 * BSP_VERTICES:
+        return None
+    length, offset = struct.unpack_from("<II", data, 8 + 8 * BSP_VERTICES)
+    if not length or length % BSP_VERTEX:
+        return None
+    import numpy as np
+    out = bytearray(data)
+    np.frombuffer(out, np.uint8, length, offset).reshape(-1, BSP_VERTEX)[:, VERTEX_TANGENTS] = 0
+    return bytes(out)
+
+
 # Sounds
 
 def _chunks(data: bytes) -> list[tuple[bytes, bytes]]:
@@ -327,6 +387,7 @@ class Crispy:
     texture_cap: int = 256
     sound_rate: int = 22050
     single_lod: bool = True
+    flat_maps: bool = True  # plain lightmaps, no vertex tangents
     model_errors: dict[str, float] = field(default_factory=dict)  # xmodelsurfs -> error in world units
     simplifier: object = None  # a models.Simplifier, when model_errors is set
 
@@ -347,6 +408,9 @@ class Crispy:
             return simplified if len(simplified) < len(data) else None
         if name.startswith("xmodel/") and self.single_lod:
             return single_lod(data)
+        if name.endswith(".d3dbsp") and self.flat_maps:
+            flat = flatten_lightmaps(data)
+            return drop_tangents(flat or data) or flat
         if name.endswith(".wav"):
             return resample_wav(data, self.sound_rate)
         if name.endswith(".mp3"):

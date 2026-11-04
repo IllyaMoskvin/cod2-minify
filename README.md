@@ -82,6 +82,7 @@ hook/build/decode-check.exe build/main/*.iwd
 - Color maps used on 3D surfaces (found through the materials that use them) lose mip levels until one texel covers about the same world size everywhere: `--texel-density` texels per world unit, 1 by default, and twice that for first-person models. Densities are measured from the triangles of the kept maps and models. Textures that can't be measured are capped at 256 px.
 - Detail maps lose mip levels until their texels match the color map's.
 - Normal maps become flat and specular maps black.
+- Maps' directional lightmaps (four coefficients per color channel, blended by the normal map) become plain ones, and their vertices lose tangents and binormals. With flat normal maps, both look the same.
 - Models keep only their finest level of detail, which is all the game draws with the community patch's `ForceMaxDetail`, and are simplified to a fixed geometric error: `--model-error` world units, 2 by default (0 keeps models as they are). First-person models aren't simplified: they're always close to the camera, and details like iron sights have to line up. Texture coordinates count towards the error, so texture mapping doesn't stretch; open borders are locked, so parts don't come apart; parts small enough to vanish are kept as they were; skinned models are simplified one bone at a time.
 - WAVs are resampled to 22,050 Hz, and MP3s are re-encoded as mono at 22,050 Hz if `ffmpeg` is on the PATH.
 
