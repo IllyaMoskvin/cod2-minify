@@ -82,8 +82,13 @@ def coarser_lods(fs: FileSystem, keep: set[str]) -> set[str]:
 
 
 def model_errors(fs: FileSystem, keep: set[str], error: float) -> dict[str, float]:
-    """The error to simplify each kept model's finest geometry to; half for first-person models."""
-    out: dict[str, float] = {}
+    """The error to simplify each kept model's finest geometry to.
+
+    First-person models are left alone: they're always right in front of the
+    camera, the stock game never reduced them, and details like iron sights
+    have to line up exactly.
+    """
+    simplify, first_person = set(), set()
     for name in keep:
         if name.startswith("xmodel/") and name in fs:
             try:
@@ -92,9 +97,8 @@ def model_errors(fs: FileSystem, keep: set[str], error: float) -> dict[str, floa
                 continue
             surfaces = f"xmodelsurfs/{lods[0].lower()}" if lods else None
             if surfaces in keep:
-                limit = error / 2 if name.startswith("xmodel/viewmodel_") else error
-                out[surfaces] = min(out.get(surfaces, limit), limit)
-    return out
+                (first_person if name.startswith("xmodel/viewmodel_") else simplify).add(surfaces)
+    return {surfaces: error for surfaces in simplify - first_person}
 
 
 def cmd_build(args: argparse.Namespace) -> int:
@@ -206,8 +210,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     build.add_argument(
         "--model-error", type=float, default=2.0,
-        help="with --modify crispy: simplify models to this geometric error in world units, half that for "
-        "first-person models (default 2; 0 to keep models as they are; needs simplify/build/simplify.exe)",
+        help="with --modify crispy: simplify models to this geometric error in world units, except first-person "
+        "models (default 2; 0 to keep models as they are; needs simplify/build/simplify.exe)",
     )
     build.set_defaults(func=cmd_build)
 
