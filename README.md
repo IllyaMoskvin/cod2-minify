@@ -88,7 +88,7 @@ hook/build/decode-check.exe build/main/*.iwd
 
 Menus, fonts, the HUD and skies are left alone.
 
-Modified files have new CRCs, so archive checksums change: everyone who plays together, the server included, needs the same build. Pair it with `+set r_textureMode nearest` for point-filtered textures.
+Modified files have new CRCs, so archive checksums change: everyone who plays together, the server included, needs the same build. Pair it with `+set r_textureMode nearest` for point-filtered textures, and `+set r_picmip_manual 1 +set r_picmip 0` so the game doesn't pick a lower texture quality on its own and halve the textures again.
 
 Model simplification uses [meshoptimizer](https://github.com/zeux/meshoptimizer) through a small helper, built with a 32-bit MinGW-w64 toolchain (it downloads meshoptimizer on first build):
 
