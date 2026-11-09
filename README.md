@@ -56,10 +56,11 @@ With `--mode remove`, unneeded entries are removed from the index instead. That'
 
 ### Better compression (experimental)
 
-`--compress` recompresses kept files where that's smaller. CRCs, sizes and entry order don't change, so the archives' checksums don't either. It needs the packages in the `compress` extra (`python -m pip install -e .[compress]`). There are two profiles:
+`--compress` recompresses kept files where that's smaller. CRCs, sizes and entry order don't change, so the archives' checksums don't either. It needs the packages in the `compress` extra (`python -m pip install -e .[compress]`). There are three profiles:
 
 - `zstd`: zstd for everything except sounds, which the game streams in a way that needs them unchanged.
 - `best`: the smallest of a few codecs per file type. Textures get their DXT blocks split into separate streams before zstd, maps get LZMA, sounds that are always loaded into memory (never streamed) get FLAC, and everything else gets zstd. Maps take longer to load than with `zstd`, since LZMA decodes more slowly.
+- `lzma` (experimental): LZMA for everything, including sounds that are always loaded into memory. It's larger than `best` and adds several seconds of decoding to every map load, so it's only useful for comparing codecs.
 
 The game can't read any of these on its own. `hook/` has a small plugin that teaches it to, built as `cod2minify.asi` for an ASI loader:
 

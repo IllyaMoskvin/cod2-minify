@@ -106,7 +106,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     keep = set(report.kept_files(fs, result))
     sources = list(fs.base)
     flac_files = frozenset()
-    if args.compress == "best":
+    if args.compress in ("best", "lzma"):
         # Sounds the game loads into memory. Streamed sounds are read straight
         # out of the archive, so they can't change.
         rows = [row for rows in AliasTable(fs).rows.values() for row in rows]
@@ -195,9 +195,9 @@ def main(argv: list[str] | None = None) -> int:
         "remove: remove unneeded entries entirely (smaller; everyone must use the same build)",
     )
     build.add_argument(
-        "--compress", choices=("zstd", "best"),
-        help="recompress kept files where smaller: zstd everywhere, or the best codec per file type "
-        "(needs the compress extras; the game needs the cod2minify hook)",
+        "--compress", choices=("zstd", "best", "lzma"),
+        help="recompress kept files where smaller: zstd everywhere, the best codec per file type, or "
+        "(experimental, slow to load) LZMA everywhere (needs the compress extras; the game needs the cod2minify hook)",
     )
     build.add_argument(
         "--modify", choices=("crispy",),
