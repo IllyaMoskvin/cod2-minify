@@ -57,10 +57,11 @@ class ZstdBuildTest(unittest.TestCase):
     def test_compressible_entry_uses_zstd_with_stored_local_header(self):
         self.assertEqual(methods(self.target)["images/wall.iwi"], (METHOD_ZSTD, METHOD_STORED))
 
-    def test_sounds_and_incompressible_entries_are_left_alone(self):
-        m = methods(self.target)
-        self.assertNotEqual(m["sound/step.wav"][0], METHOD_ZSTD)
-        self.assertNotEqual(m["tiny.cfg"][0], METHOD_ZSTD)
+    def test_sounds_use_zstd_too(self):
+        self.assertEqual(methods(self.target)["sound/step.wav"], (METHOD_ZSTD, METHOD_STORED))
+
+    def test_incompressible_entry_is_left_alone(self):
+        self.assertNotEqual(methods(self.target)["tiny.cfg"][0], METHOD_ZSTD)
 
     def test_cleared_entry_stays_cleared(self):
         self.assertNotEqual(methods(self.target)["drop/me.bin"][0], METHOD_ZSTD)

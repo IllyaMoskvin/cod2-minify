@@ -192,7 +192,7 @@ def candidates(name: str, profile: str) -> list[int]:
     """Methods worth trying for an entry, by its name."""
     n = name.lower()
     if profile == "zstd":
-        return [] if n.startswith("sound/") else [METHOD_ZSTD]
+        return [METHOD_ZSTD]
     if profile == "lzma":
         if n.startswith("sound/"):
             return [METHOD_LZMA] if n.endswith(".wav") else []
