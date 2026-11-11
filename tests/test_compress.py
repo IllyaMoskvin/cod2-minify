@@ -1,6 +1,8 @@
+import random
 import struct
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 import helpers
@@ -59,6 +61,20 @@ class ZstdBuildTest(unittest.TestCase):
 
     def test_sounds_use_zstd_too(self):
         self.assertEqual(methods(self.target)["sound/step.wav"], (METHOD_ZSTD, METHOD_STORED))
+
+    def test_entry_never_grows_past_its_uncompressed_size(self):
+        from cod2minify import build, compress
+        # Incompressible, and deflated as many small stored blocks, so zstd
+        # beats the deflated size but still comes out larger than the file.
+        raw = random.Random(0).randbytes(724)
+        deflate = zlib.compressobj(0, zlib.DEFLATED, -15)
+        payload = b"".join(deflate.compress(raw[i:i + 16]) + deflate.flush(zlib.Z_FULL_FLUSH) for i in range(0, len(raw), 16))
+        payload += deflate.flush()
+        self.assertGreater(len(payload), len(compress.zstd_encode(raw)))
+        self.assertGreater(len(compress.zstd_encode(raw)), len(raw))
+        record, header = bytearray(46), bytearray(30)
+        struct.pack_into("<H", record, 10, 8)
+        self.assertEqual(build._recompress(record, header, payload, "images/noise.iwi", "zstd"), payload)
 
     def test_incompressible_entry_is_left_alone(self):
         self.assertNotEqual(methods(self.target)["tiny.cfg"][0], METHOD_ZSTD)

@@ -51,7 +51,9 @@ def _recompress(record: bytearray, header: bytearray, payload: bytes, name: str,
 
     The central directory gets the codec's method; the local header says
     "stored", which the hook relies on. CRC and uncompressed size don't
-    change, so neither does the archive's checksum.
+    change, so neither does the archive's checksum. The hook fetches the
+    compressed bytes through the game's stored-entry reader, which stops
+    at the uncompressed size, so a codec can't produce more bytes than that.
     """
     method, = struct.unpack_from("<H", record, 10)
     flags, = struct.unpack_from("<H", record, 8)
@@ -64,7 +66,7 @@ def _recompress(record: bytearray, header: bytearray, payload: bytes, name: str,
     best_method, best = None, payload
     for candidate in tries:
         encoded = compress.ENCODERS[candidate](raw)
-        if encoded is not None and len(encoded) < len(best):
+        if encoded is not None and len(encoded) < len(best) and len(encoded) <= len(raw):
             best_method, best = candidate, encoded
     if best_method is None:
         return payload
