@@ -188,19 +188,17 @@ DECODERS = {
 }
 
 
-def candidates(name: str, flac_ok: bool, profile: str) -> list[int]:
+def candidates(name: str, profile: str) -> list[int]:
     """Methods worth trying for an entry, by its name."""
     n = name.lower()
     if profile == "zstd":
         return [] if n.startswith("sound/") else [METHOD_ZSTD]
     if profile == "lzma":
         if n.startswith("sound/"):
-            return [METHOD_LZMA] if flac_ok and n.endswith(".wav") else []
+            return [METHOD_LZMA] if n.endswith(".wav") else []
         return [METHOD_LZMA]
     if n.startswith("sound/"):
-        # Streamed sounds are read straight out of the archive, so only
-        # sounds that are always loaded into memory can change.
-        return [METHOD_FLAC_WAV] if flac_ok and n.endswith(".wav") else []
+        return [METHOD_FLAC_WAV] if n.endswith(".wav") else []
     if n.endswith(".d3dbsp"):
         return [METHOD_LZMA, METHOD_ZSTD]
     if n.endswith(".iwi"):

@@ -46,7 +46,7 @@ def _central_directory(data: bytes) -> tuple[int, int, bytes]:
     return count, offset, data[end + 22:end + 22 + comment_length]
 
 
-def _recompress(record: bytearray, header: bytearray, payload: bytes, name: str, profile: str, flac_ok: bool) -> bytes:
+def _recompress(record: bytearray, header: bytearray, payload: bytes, name: str, profile: str) -> bytes:
     """Recompress one entry with whichever codec makes it smallest, if any.
 
     The central directory gets the codec's method; the local header says
@@ -57,7 +57,7 @@ def _recompress(record: bytearray, header: bytearray, payload: bytes, name: str,
     flags, = struct.unpack_from("<H", record, 8)
     if flags & 0x08 or method not in (METHOD_STORED, METHOD_DEFLATE):
         return payload  # sizes in a data descriptor, or an unknown method: leave it alone
-    tries = compress.candidates(name, flac_ok, profile)
+    tries = compress.candidates(name, profile)
     if not tries:
         return payload
     raw = zlib.decompress(payload, -15) if method == METHOD_DEFLATE else payload
@@ -94,15 +94,14 @@ def _modify(record: bytearray, header: bytearray, payload: bytes, name: str, mod
 
 
 def minify_archive(source: Path, dest: Path, keep: set[str], remove: bool = False,
-                   profile: str | None = None, flac_files: frozenset[str] = frozenset(),
-                   modify: Modify | None = None) -> ArchiveReport:
+                   profile: str | None = None, modify: Modify | None = None) -> ArchiveReport:
     """Copy an archive, keeping data only for entries whose lowercase name is in keep.
 
     Entries not kept are cleared, or with remove, removed from the index
     entirely. With a compression profile ("zstd" or "best"), kept entries are
     recompressed where that's smaller (the game needs the cod2minify hook to
-    read them). flac_files lists sounds that are never streamed. modify
-    makes lossy changes to kept entries first (see the modify module).
+    read them). modify makes lossy changes to kept entries first (see the
+    modify module).
     """
     data = source.read_bytes()
     count, offset, comment = _central_directory(data)
@@ -134,7 +133,7 @@ def minify_archive(source: Path, dest: Path, keep: set[str], remove: bool = Fals
             if modify and not is_dir:
                 payload = _modify(record, header, payload, name, modify)
             if profile and not is_dir:
-                payload = _recompress(record, header, payload, name, profile, name.lower() in flac_files)
+                payload = _recompress(record, header, payload, name, profile)
             local += header + payload
         elif remove:
             continue
@@ -217,7 +216,7 @@ def verify_compressed(archive: Path) -> int:
 
 
 def build_clear(sources: list[Path], dest: Path, keep: set[str], profile: str | None = None,
-                flac_files: frozenset[str] = frozenset(), modify: Modify | None = None) -> list[ArchiveReport]:
+                modify: Modify | None = None) -> list[ArchiveReport]:
     """Clear unneeded data from every source archive into dest, checking each index is unchanged.
 
     With a compression profile, kept entries are recompressed too, and each
@@ -231,7 +230,7 @@ def build_clear(sources: list[Path], dest: Path, keep: set[str], profile: str | 
     reports = []
     for source in sorted(sources):
         target = dest / source.name
-        report = minify_archive(source, target, keep, profile=profile, flac_files=flac_files, modify=modify)
+        report = minify_archive(source, target, keep, profile=profile, modify=modify)
         if report.output_size:
             fields = (lambda sig: [n for n, _, _ in sig]) if modify else (lambda sig: sig)
             if fields(index_signature(target)) != fields(index_signature(source)):

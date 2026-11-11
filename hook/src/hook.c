@@ -9,7 +9,9 @@
  *          the game sets up its reader, so the game's own checks pass.
  *   read   On the first read, fetch the compressed bytes through the
  *          game's stored-entry path, decompress them into memory, and
- *          serve every read from that buffer.
+ *          serve every read from that buffer. A read into a NULL buffer
+ *          skips ahead: that's how the game seeks forward, and Miles
+ *          seeks to the end of every streamed sound to learn its length.
  *   close  Free the buffer.
  *
  * Methods (IDs below 100 are the zip spec's; the others are ours):
@@ -304,7 +306,7 @@ int __cdecl hook_read(void *file, uint32_t length, void *buffer) {
     uint32_t n = e->uncompressed - e->position;
     if (length < n) n = length;
     if (debug && (e->position || n != e->uncompressed)) log_line("read  t%lu reader=%p at %lu len %lu -> %lu", GetCurrentThreadId(), reader, (unsigned long)e->position, (unsigned long)length, (unsigned long)n);
-    memcpy(buffer, e->data + e->position, n);
+    if (buffer) memcpy(buffer, e->data + e->position, n);
     e->position += n;
     /* Keep the game's view of the reader consistent (tell, eof, seek). */
     AT(reader, READER_TOTAL_OUT, uint32_t) = e->position;

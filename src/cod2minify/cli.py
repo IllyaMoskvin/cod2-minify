@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 from cod2minify import density, overlay, report
-from cod2minify.aliases import AliasTable
 from cod2minify.analysis import Analyzer, Result
 from cod2minify.build import build_clear, build_remove
 from cod2minify.check import check
@@ -105,13 +104,6 @@ def cmd_build(args: argparse.Namespace) -> int:
     fs, result, _ = analyze(args.directory, args.overlay)
     keep = set(report.kept_files(fs, result))
     sources = list(fs.base)
-    flac_files = frozenset()
-    if args.compress in ("best", "lzma"):
-        # Sounds the game loads into memory. Streamed sounds are read straight
-        # out of the archive, so they can't change.
-        rows = [row for rows in AliasTable(fs).rows.values() for row in rows]
-        streamed = {row.file.lower() for row in rows if row.streamed}
-        flac_files = frozenset(row.file.lower() for row in rows if not row.streamed) - streamed
     modify = None
     if args.modify == "crispy":
         materials = [fs.read(name) for name in sorted(keep) if name.startswith("materials/") and name.count("/") == 1]
@@ -136,7 +128,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             raise SystemExit("--compress and --modify only work with --mode clear")
         reports = build_remove(sources, args.out, keep)
     else:
-        reports = build_clear(sources, args.out, keep, profile=args.compress, flac_files=flac_files, modify=modify)
+        reports = build_clear(sources, args.out, keep, profile=args.compress, modify=modify)
     mib = 2**20
     for r in reports:
         state = f"{r.output_size / mib:8.1f} MiB" if r.output_size else "   deleted"

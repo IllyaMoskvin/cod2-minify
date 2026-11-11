@@ -69,10 +69,14 @@ class ZstdBuildTest(unittest.TestCase):
 class CandidatesTest(unittest.TestCase):
     def test_lzma_profile(self):
         from cod2minify import compress
-        self.assertEqual(compress.candidates("images/wall.iwi", False, "lzma"), [compress.METHOD_LZMA])
-        self.assertEqual(compress.candidates("sound/beep.wav", True, "lzma"), [compress.METHOD_LZMA])
-        self.assertEqual(compress.candidates("sound/beep.wav", False, "lzma"), [])  # streamed
-        self.assertEqual(compress.candidates("sound/music.mp3", True, "lzma"), [])
+        self.assertEqual(compress.candidates("images/wall.iwi", "lzma"), [compress.METHOD_LZMA])
+        self.assertEqual(compress.candidates("sound/beep.wav", "lzma"), [compress.METHOD_LZMA])
+        self.assertEqual(compress.candidates("sound/music.mp3", "lzma"), [])
+
+    def test_best_profile_sounds(self):
+        from cod2minify import compress
+        self.assertEqual(compress.candidates("sound/beep.wav", "best"), [compress.METHOD_FLAC_WAV])
+        self.assertEqual(compress.candidates("sound/music.mp3", "best"), [])
 
 
 class CodecRoundTripTest(unittest.TestCase):
