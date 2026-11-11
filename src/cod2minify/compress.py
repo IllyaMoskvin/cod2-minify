@@ -57,7 +57,10 @@ def zstd_decode(data: bytes, size: int) -> bytes:
 
 def lzma_encode(raw: bytes) -> bytes:
     dict_size = 1 << max(16, min(26, (len(raw) - 1).bit_length()))
-    lc, lp, pb = 3, 0, 2
+    # Game data is mostly 4-byte values (floats, DXT blocks): tell LZMA to
+    # model positions within them instead of the previous byte. The decoder
+    # reads these from the properties, so the plugin doesn't change.
+    lc, lp, pb = 0, 2, 2
     stream = lzma.compress(raw, format=lzma.FORMAT_RAW, filters=[{
         "id": lzma.FILTER_LZMA1, "preset": 9 | lzma.PRESET_EXTREME,
         "dict_size": dict_size, "lc": lc, "lp": lp, "pb": pb,
