@@ -10,7 +10,8 @@ The "crispy" profile:
             same world size everywhere (see the density module), or above
             256 px where that can't be measured. Detail maps lose levels
             until their texels match the color map's. Normal maps become
-            flat and specular maps black, at 4 px.
+            flat and specular maps black, at 4 px, after their relief and
+            shine are baked into the color maps (see the bake module).
   models    Each model keeps only its finest level of detail, simplified
             to a fixed geometric error (see the models module).
   maps      Directional lightmaps become plain ones, and vertices lose their
@@ -390,6 +391,8 @@ class Crispy:
     flat_maps: bool = True  # plain lightmaps, no vertex tangents
     model_errors: dict[str, float] = field(default_factory=dict)  # xmodelsurfs -> error in world units
     simplifier: object = None  # a models.Simplifier, when model_errors is set
+    bakes: dict[str, tuple[str, str | None]] = field(default_factory=dict)  # color -> (normal, specular); see the bake module
+    read: Callable[[str], bytes] | None = None  # reads source files, for baking
 
     def __call__(self, name: str, data: bytes) -> bytes | None:
         """The modified file, or None to keep it as it is."""
@@ -402,6 +405,12 @@ class Crispy:
             if roles == {SEMANTIC_SPECULAR}:
                 return solid_texture(data, BLACK)
             side = self.detail_caps.get(name) or self.texture_sides.get(name) or self.texture_cap
+            if name in self.bakes and self.read:
+                from cod2minify.bake import bake_color
+                normal, spec = self.bakes[name]
+                baked = bake_color(data, self.read(normal), self.read(spec) if spec else None, side)
+                if baked is not None:
+                    return baked
             return cap_texture(data, side)
         if name in self.model_errors and self.simplifier:
             simplified = self.simplifier.simplify_file(data, self.model_errors[name])

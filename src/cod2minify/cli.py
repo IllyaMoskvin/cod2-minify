@@ -8,6 +8,7 @@ from pathlib import Path
 
 from cod2minify import density, overlay, report
 from cod2minify.analysis import Analyzer, Result
+from cod2minify.bake import bake_sources
 from cod2minify.build import build_clear, build_remove
 from cod2minify.check import check
 from cod2minify.models import Simplifier
@@ -116,6 +117,8 @@ def cmd_build(args: argparse.Namespace) -> int:
             size = texture_size(fs.read(image)) if image in fs else None
             return min(size, crispy.texture_cap) if size else None
         crispy.detail_caps = detail_caps(materials, side)
+        crispy.bakes = bake_sources(materials, fs.__contains__)
+        crispy.read = fs.read
         if crispy.single_lod:
             keep -= coarser_lods(fs, keep)
         if args.model_error > 0:
@@ -129,6 +132,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         reports = build_remove(sources, args.out, keep)
     else:
         reports = build_clear(sources, args.out, keep, profile=args.compress, modify=modify)
+        fs.close()  # baking reopens source archives to read normal and specular maps
     mib = 2**20
     for r in reports:
         state = f"{r.output_size / mib:8.1f} MiB" if r.output_size else "   deleted"
