@@ -9,6 +9,7 @@ are never modified.
 
 from __future__ import annotations
 
+import mmap
 import struct
 import zipfile
 import zlib
@@ -20,6 +21,7 @@ Modify = Callable[[str, bytes], "bytes | None"]
 
 from cod2minify import compress
 from cod2minify.compress import METHOD_ZSTD  # noqa: F401 (re-exported for callers)
+from cod2minify.schedule import Runner
 
 _EOCD = b"PK\x05\x06"
 _CENTRAL = 0x02014B50
@@ -95,64 +97,122 @@ def _modify(record: bytearray, header: bytearray, payload: bytes, name: str, mod
     return payload
 
 
+# The lossy change in effect, set once per worker process (see schedule.Runner).
+_modify_fn: Modify | None = None
+
+
+def _set_modify(modify: Modify | None) -> None:
+    global _modify_fn
+    _modify_fn = modify
+
+
+def _process(record: bytearray, header: bytearray, payload: bytes, name: str,
+             profile: str | None) -> tuple[bytearray, bytearray, bytes]:
+    """A kept entry's lossy change and recompression, with its updated record and header. Runs in a worker."""
+    if _modify_fn:
+        payload = _modify(record, header, payload, name, _modify_fn)
+    if profile:
+        payload = _recompress(record, header, payload, name, profile)
+    return record, header, payload
+
+
+def _keep(record: bytearray, header: bytearray, payload: bytes) -> tuple[bytearray, bytearray, bytes]:
+    return record, header, payload
+
+
+def _clear(record: bytearray, header: bytearray) -> tuple[bytearray, bytearray, bytes]:
+    """Same name, CRC and uncompressed size, no data."""
+    struct.pack_into("<I", record, 20, 0)
+    struct.pack_into("<I", header, 18, 0)
+    return record, header, b""
+
+
+def _memory_estimate(name: str, size: int, profile: str | None, modify: Modify | None) -> int:
+    """Rough peak memory to process one entry of the given uncompressed size, for scheduling."""
+    estimate = 3 * size  # the payload, its decompressed copy and the result
+    if modify:
+        estimate += getattr(modify, "memory_estimate", lambda name, size: 4 * size)(name.lower(), size)
+    if profile:
+        estimate += compress.memory_estimate(name, size, profile)
+    return estimate
+
+
 def minify_archive(source: Path, dest: Path, keep: set[str], remove: bool = False,
-                   profile: str | None = None, modify: Modify | None = None) -> ArchiveReport:
+                   profile: str | None = None, modify: Modify | None = None,
+                   runner: Runner | None = None) -> ArchiveReport:
     """Copy an archive, keeping data only for entries whose lowercase name is in keep.
 
     Entries not kept are cleared, or with remove, removed from the index
     entirely. With a compression profile ("zstd" or "best"), kept entries are
     recompressed where that's smaller (the game needs the cod2minify hook to
     read them). modify makes lossy changes to kept entries first (see the
-    modify module).
+    modify module). A runner processes kept entries in parallel; its workers
+    must have been set up with the same modify (see build_clear).
     """
-    data = source.read_bytes()
+    if runner is None:
+        with Runner(1, _set_modify, (modify,)) as inline:
+            return minify_archive(source, dest, keep, remove, profile, modify, inline)
+    # Mapped rather than read, so the source's pages can be dropped and reread under memory pressure.
+    with source.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        return _minify(source.name, data, dest, keep, remove, profile, modify, runner)
+
+
+def _minify(source_name: str, data: mmap.mmap, dest: Path, keep: set[str], remove: bool,
+            profile: str | None, modify: Modify | None, runner: Runner) -> ArchiveReport:
     count, offset, comment = _central_directory(data)
+    tails: list[bytes] = []
+    kept = 0
+
+    def tasks():
+        nonlocal offset, kept
+        for _ in range(count):
+            (signature,) = struct.unpack_from("<I", data, offset)
+            if signature != _CENTRAL:
+                raise ValueError(f"bad central directory entry at {offset:#x}")
+            record = bytearray(data[offset:offset + 46])
+            name_length, extra_length, comment_length = struct.unpack_from("<HHH", record, 28)
+            tail = data[offset + 46:offset + 46 + name_length + extra_length + comment_length]
+            offset += 46 + len(tail)
+            name = tail[:name_length].decode("latin-1")
+            compressed_size, size = struct.unpack_from("<II", record, 20)
+            header_offset, = struct.unpack_from("<I", record, 42)
+
+            if struct.unpack_from("<I", data, header_offset)[0] != _LOCAL:
+                raise ValueError(f"bad local header for {name}")
+            local_name_length, local_extra_length = struct.unpack_from("<HH", data, header_offset + 26)
+            header = bytearray(data[header_offset:header_offset + 30 + local_name_length + local_extra_length])
+
+            is_dir = name.endswith("/")
+            if is_dir or name.lower() in keep:
+                kept += not is_dir
+                payload = data[header_offset + len(header):header_offset + len(header) + compressed_size]
+                tails.append(tail)
+                if (modify or profile) and not is_dir:
+                    yield _memory_estimate(name, size, profile, modify), _process, (record, header, payload, name, profile)
+                else:
+                    yield None, _keep, (record, header, payload)
+            elif not remove:
+                tails.append(tail)
+                yield None, _clear, (record, header)
+
     local = bytearray()
     central = bytearray()
-    kept = 0
-    for _ in range(count):
-        (signature,) = struct.unpack_from("<I", data, offset)
-        if signature != _CENTRAL:
-            raise ValueError(f"bad central directory entry at {offset:#x}")
-        record = bytearray(data[offset:offset + 46])
-        name_length, extra_length, comment_length = struct.unpack_from("<HHH", record, 28)
-        tail = data[offset + 46:offset + 46 + name_length + extra_length + comment_length]
-        offset += 46 + len(tail)
-        name = tail[:name_length].decode("latin-1")
-        compressed_size, = struct.unpack_from("<I", record, 20)
-        header_offset, = struct.unpack_from("<I", record, 42)
-
-        if struct.unpack_from("<I", data, header_offset)[0] != _LOCAL:
-            raise ValueError(f"bad local header for {name}")
-        local_name_length, local_extra_length = struct.unpack_from("<HH", data, header_offset + 26)
-        header = bytearray(data[header_offset:header_offset + 30 + local_name_length + local_extra_length])
-
+    # Results come back in task order, and each task's tail is recorded before the task is handed out.
+    # The output grows here as they do, so leave room for it (at most about the source's size, twice).
+    for i, (record, header, payload) in enumerate(runner.run(tasks(), reserve=2 * len(data))):
         struct.pack_into("<I", record, 42, len(local))
-        is_dir = name.endswith("/")
-        if is_dir or name.lower() in keep:
-            kept += not is_dir
-            payload = data[header_offset + len(header):header_offset + len(header) + compressed_size]
-            if modify and not is_dir:
-                payload = _modify(record, header, payload, name, modify)
-            if profile and not is_dir:
-                payload = _recompress(record, header, payload, name, profile)
-            local += header + payload
-        elif remove:
-            continue
-        else:
-            # Same name, CRC and uncompressed size, no data.
-            struct.pack_into("<I", record, 20, 0)
-            struct.pack_into("<I", header, 18, 0)
-            local += header
-        central += record + tail
+        local += header + payload
+        central += record + tails[i]
 
     if not kept:
-        return ArchiveReport(source.name, count, 0, len(data), 0)
+        return ArchiveReport(source_name, count, 0, len(data), 0)
     entries = central_count(central)
     eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, entries, entries, len(central), len(local), len(comment))
-    out = bytes(local + central + eocd + comment)
-    dest.write_bytes(out)
-    return ArchiveReport(source.name, count, kept, len(data), len(out))
+    with dest.open("wb") as f:
+        f.write(local)
+        f.write(central)
+        f.write(eocd + comment)
+    return ArchiveReport(source_name, count, kept, len(data), len(local) + len(central) + len(eocd) + len(comment))
 
 
 def central_count(central: bytes) -> int:
@@ -218,26 +278,30 @@ def verify_compressed(archive: Path) -> int:
 
 
 def build_clear(sources: list[Path], dest: Path, keep: set[str], profile: str | None = None,
-                modify: Modify | None = None) -> list[ArchiveReport]:
+                modify: Modify | None = None, jobs: int = 1) -> list[ArchiveReport]:
     """Clear unneeded data from every source archive into dest, checking each index is unchanged.
 
     With a compression profile, kept entries are recompressed too, and each
     one is checked to decode to its original contents. With modify, kept
     entries may change, so only the names and their order are checked.
+    With jobs above 1, kept entries are processed in that many worker
+    processes, as memory allows (see the schedule module); the result is
+    the same either way.
     """
     dest = dest.resolve()
     if any(s.resolve().parent == dest for s in sources):
         raise ValueError("refusing to write over the source archives")
     dest.mkdir(parents=True, exist_ok=True)
     reports = []
-    for source in sorted(sources):
-        target = dest / source.name
-        report = minify_archive(source, target, keep, profile=profile, modify=modify)
-        if report.output_size:
-            fields = (lambda sig: [n for n, _, _ in sig]) if modify else (lambda sig: sig)
-            if fields(index_signature(target)) != fields(index_signature(source)):
-                raise ValueError(f"{source.name}: index changed during the build")
-            if profile:
-                verify_compressed(target)
-        reports.append(report)
+    with Runner(jobs if profile or modify else 1, _set_modify, (modify,)) as runner:
+        for source in sorted(sources):
+            target = dest / source.name
+            report = minify_archive(source, target, keep, profile=profile, modify=modify, runner=runner)
+            if report.output_size:
+                fields = (lambda sig: [n for n, _, _ in sig]) if modify else (lambda sig: sig)
+                if fields(index_signature(target)) != fields(index_signature(source)):
+                    raise ValueError(f"{source.name}: index changed during the build")
+                if profile:
+                    verify_compressed(target)
+            reports.append(report)
     return reports

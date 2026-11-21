@@ -169,7 +169,15 @@ class Simplifier:
         path = path or simplifier_path()
         if not path.exists():
             raise SystemExit(f"model simplification needs {path}; build it with simplify/build.sh")
+        self._path = path
         self._process = subprocess.Popen([str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def __getstate__(self) -> dict:
+        return {"path": self._path}
+
+    def __setstate__(self, state: dict) -> None:
+        # A worker process gets its own simplify.exe.
+        self.__init__(state["path"])
 
     def _run(self, positions, attributes, weights, lock, indices, error) -> np.ndarray:
         request = struct.pack("<IIIfI", len(positions), len(indices), attributes.shape[1], error, _LOCK_BORDER | _ERROR_ABSOLUTE)

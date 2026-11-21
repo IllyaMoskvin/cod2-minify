@@ -204,3 +204,18 @@ def candidates(name: str, profile: str) -> list[int]:
     if n.endswith(".iwi"):
         return [METHOD_ZSTD_DXT, METHOD_ZSTD]
     return [METHOD_ZSTD]
+
+
+def memory_estimate(name: str, size: int, profile: str) -> int:
+    """Rough peak memory to try an entry's candidate codecs, by its uncompressed size, for scheduling."""
+    estimate = 0
+    for method in candidates(name, profile):
+        if method == METHOD_LZMA:
+            dict_size = 1 << max(16, min(26, (size - 1).bit_length()))
+            cost = 10 * dict_size + 2 * size  # the match finder's tables and the dictionary
+        elif method == METHOD_FLAC_WAV:
+            cost = 12 * size  # the samples as arrays
+        else:  # zstd at level 19, with or without splitting DXT blocks
+            cost = min(100 << 20, 8 * size) + 4 * size
+        estimate = max(estimate, cost)  # candidates run one after another
+    return estimate

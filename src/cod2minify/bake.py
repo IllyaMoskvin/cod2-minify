@@ -91,7 +91,7 @@ def curvature(normal):
     ny = normal[..., 1] * 2 - 1
     gx = _derivative(nx, axis=1)
     gy = _derivative(ny, axis=0)
-    if np.corrcoef(gx.ravel(), gy.ravel())[0, 1] < -0.1:
+    if gx.std() and gy.std() and np.corrcoef(gx.ravel(), gy.ravel())[0, 1] < -0.1:
         gy = -gy
     return np.clip((gx + gy) / CURVATURE_SCALE, -1, 1)
 

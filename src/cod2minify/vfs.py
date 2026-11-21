@@ -80,6 +80,10 @@ class FileSystem:
             for entry in read_index(archive):
                 self._entries.setdefault(entry.key, []).append(entry)
 
+    def __getstate__(self) -> dict:
+        # Open archives stay behind when this is sent to a worker process; read() reopens them.
+        return {**self.__dict__, "_zips": {}}
+
     def is_overlay(self, entry: Entry) -> bool:
         return entry.archive in self.overlays
 

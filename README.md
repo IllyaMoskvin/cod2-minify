@@ -62,6 +62,8 @@ With `--mode remove`, unneeded entries are removed from the index instead. That'
 - `best`: the smallest of a few codecs per file type. Textures get their DXT blocks split into separate streams before zstd, maps get LZMA, WAV sounds get FLAC, and everything else gets zstd. Maps take longer to load than with `zstd`, since LZMA decodes more slowly.
 - `lzma` (experimental): LZMA for everything, including WAV sounds. It's larger than `best` and adds several seconds of decoding to every map load, so it's only useful for comparing codecs.
 
+Recompressing (and `--modify`, below) runs in one worker process per CPU by default. Each file's work is estimated up front, and workers only take on what fits in the memory that's free, so big files like maps run a few at a time while small ones run side by side. `--jobs` sets the number of workers; the archives come out the same either way.
+
 The game can't read any of these on its own. `hook/` has a small plugin that teaches it to, built as `cod2minify.asi` for an ASI loader:
 
 ```

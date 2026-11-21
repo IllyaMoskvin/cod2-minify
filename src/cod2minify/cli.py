@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -131,7 +132,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             raise SystemExit("--compress and --modify only work with --mode clear")
         reports = build_remove(sources, args.out, keep)
     else:
-        reports = build_clear(sources, args.out, keep, profile=args.compress, modify=modify)
+        reports = build_clear(sources, args.out, keep, profile=args.compress, modify=modify, jobs=args.jobs)
         fs.close()  # baking reopens source archives to read normal and specular maps
     mib = 2**20
     for r in reports:
@@ -208,6 +209,11 @@ def main(argv: list[str] | None = None) -> int:
         "--model-error", type=float, default=2.0,
         help="with --modify crispy: simplify models to this geometric error in world units, except first-person "
         "models (default 2; 0 to keep models as they are; needs simplify/build/simplify.exe)",
+    )
+    build.add_argument(
+        "--jobs", type=int, default=os.cpu_count() or 1,
+        help="worker processes for --compress and --modify (default: one per CPU); fewer run at once "
+        "when memory is short, and the result is the same either way",
     )
     build.set_defaults(func=cmd_build)
 

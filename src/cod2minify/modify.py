@@ -334,7 +334,9 @@ def resample_wav(data: bytes, rate: int) -> bytes | None:
     import soxr
     pcm = chunks[b"data"]
     samples = np.frombuffer(pcm[:len(pcm) // (2 * channels) * 2 * channels], dtype="<i2").reshape(-1, channels)
-    resampled = soxr.resample(samples, old_rate, rate, quality="HQ").astype("<i2")
+    # In floats: given 16-bit samples, soxr returns 16-bit ones with random dither, so builds wouldn't repeat.
+    resampled = soxr.resample(samples.astype(np.float32), old_rate, rate, quality="HQ")
+    resampled = np.clip(np.rint(resampled), -32768, 32767).astype("<i2")
     scale = rate / old_rate
 
     out = []
@@ -393,6 +395,18 @@ class Crispy:
     simplifier: object = None  # a models.Simplifier, when model_errors is set
     bakes: dict[str, tuple[str, str | None]] = field(default_factory=dict)  # color -> (normal, specular); see the bake module
     read: Callable[[str], bytes] | None = None  # reads source files, for baking
+
+    def memory_estimate(self, name: str, size: int) -> int:
+        """Rough peak memory to modify a file of this uncompressed size, for scheduling."""
+        if name in self.bakes:
+            return 450 * size  # full-size float images of the color, normal and specular maps
+        if name in self.model_errors:
+            return (64 << 20) + 8 * size
+        if name.endswith(".d3dbsp"):
+            return 4 * size
+        if name.endswith(".wav"):
+            return 8 * size
+        return 2 * size
 
     def __call__(self, name: str, data: bytes) -> bytes | None:
         """The modified file, or None to keep it as it is."""
