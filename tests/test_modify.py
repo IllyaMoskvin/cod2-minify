@@ -35,30 +35,45 @@ class TextureTest(unittest.TestCase):
         self.assertEqual(levels[0], modify.FLAT_NORMAL[0x0D])
 
 
-def material(textures: list[tuple[str, str]], scale: float | None) -> bytes:
-    """A material with the given (slot, image) textures and an optional detailScale."""
+def material(textures: list[tuple[str, str]], scale: float | tuple[float, float] | None) -> bytes:
+    """A material with the given (slot, image) textures and an optional detailScale (x, y, or both)."""
     strings = bytearray()
     def string(text: str) -> int:
         strings.extend(text.encode() + b"\0")
-        return 0x80 + len(strings) - len(text) - 1
+        return 0x100 + len(strings) - len(text) - 1
     entries = b"".join(struct.pack("<III", string(slot), 0x200, string(image)) for slot, image in textures)
-    constant = struct.pack("<I", string("detailScale")) + struct.pack("<4f", scale, scale, 0, 0) if scale else b""
-    head = bytearray(0x40)
-    struct.pack_into("<HHII", head, 0x34, len(textures), 0, 0, 0x40)
+    x, y = scale if isinstance(scale, tuple) else (scale, scale)
+    constant = struct.pack("<I4f", string("detailScale"), x, y, 0, 0) if scale else b""
+    head = bytearray(0x44)
+    struct.pack_into("<HHIII", head, 0x34, len(textures), 1 if scale else 0, 0, 0x44, 0x44 + len(entries))
     body = bytes(head) + entries + constant
-    return body + bytes(0x80 - len(body)) + bytes(strings)
+    return body + bytes(0x100 - len(body)) + bytes(strings)
 
 
 class DetailTest(unittest.TestCase):
-    def test_detail_texels_match_the_capped_color_map(self):
-        sizes = {"images/ground.iwi": 256, "images/wall.iwi": 128}  # as built
+    def test_detail_scale_comes_from_the_constants(self):
+        data = material([("colorMap", "ground"), ("detailMap", "pebbles")], (16.0, 8.0))
+        self.assertEqual(modify.detail_scale(data), (16.0, 8.0))
+        self.assertIsNone(modify.detail_scale(material([("colorMap", "ground")], None)))
+
+    def test_detail_scale_ignores_stray_copies_of_its_name_offset(self):
+        data = bytearray(material([("colorMap", "ground"), ("detailMap", "pebbles")], 8.0))
+        name = data.index(b"detailScale\0")
+        struct.pack_into("<I", data, 0x20, name)  # the offset, by chance, earlier in the header
+        self.assertEqual(modify.detail_scale(bytes(data)), (8.0, 8.0))
+
+    def test_detail_maps_skip_images_also_used_as_color(self):
         materials = [
             material([("colorMap", "ground"), ("detailMap", "pebbles")], 16.0),
-            material([("colorMap", "wall"), ("detailMap", "grit")], 8.0),
+            material([("colorMap", "wall"), ("detailMap", "ground")], 8.0),
         ]
-        caps = modify.detail_caps(materials, sizes.get)
-        self.assertEqual(caps, {"images/pebbles.iwi": 16, "images/grit.iwi": 16})
-        self.assertEqual(modify.detail_scale(materials[0]), 16.0)
+        self.assertEqual(modify.detail_maps(materials), {"images/pebbles.iwi"})
+
+    def test_neutral_detail_is_mid_gray(self):
+        from cod2minify import bake
+        for fmt, block in modify.NEUTRAL_DETAIL.items():
+            image = bake.decode(fmt, 4, 4, block)
+            self.assertAlmostEqual(image[..., :3].mean(), 127.5, delta=0.5, msg=hex(fmt))
 
 
 def xmodel(lods: list[tuple[float, str]], materials: list[list[str]], tail: bytes = b"bounds") -> bytes:

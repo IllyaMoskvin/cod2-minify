@@ -78,7 +78,32 @@ class SourcesTest(unittest.TestCase):
         ]
         exists = {"images/wall_n.iwi", "images/wall_s.iwi", "images/wall_n2.iwi"}.__contains__
         self.assertEqual(bake.bake_sources(materials, exists),
-                         {"images/wall.iwi": ("images/wall_n.iwi", "images/wall_s.iwi")})
+                         {"images/wall.iwi": bake.Bake("images/wall_n.iwi", "images/wall_s.iwi")})
+
+    def test_most_common_detail_wins(self):
+        from test_modify import material
+        materials = [
+            material([("colorMap", "floor"), ("detailMap", "grit")], 8.0),
+            material([("colorMap", "floor"), ("detailMap", "grit")], (16.0, 8.0)),
+            material([("colorMap", "floor"), ("detailMap", "grit")], (16.0, 8.0)),
+            material([("colorMap", "floor")], None),
+            material([("colorMap", "sign"), ("detailMap", "grit")], (4.0, 0.5)),  # can't line up: no bake
+        ]
+        sources = bake.bake_sources(materials, {"images/grit.iwi"}.__contains__)
+        self.assertEqual(sources, {"images/floor.iwi": bake.Bake(detail="images/grit.iwi", scale=(16.0, 8.0))})
+
+
+class TileTest(unittest.TestCase):
+    def test_repeats_and_averages_fine_detail(self):
+        stripes = np.zeros((8, 8, 4))
+        stripes[:, 1::2] = 1  # one-texel columns
+        tiled = bake._tile(stripes, 16, 16, (4, 2))
+        self.assertTrue(np.allclose(tiled, 0.5))  # 32 columns across 16 px: averaged to gray
+        self.assertEqual(tiled.shape, (16, 16, 4))
+        rows = np.zeros((8, 8, 4))
+        rows[4:] = 1
+        tiled = bake._tile(rows, 16, 16, (1, 2))
+        self.assertEqual(tiled[:, 0, 0].tolist(), [0, 0, 0, 0, 1, 1, 1, 1] * 2)  # coarse detail repeats as is
 
 
 @unittest.skipUnless(HAS_QUICKTEX, "quicktex isn't installed")
@@ -88,7 +113,7 @@ class BakeTest(unittest.TestCase):
         self.normal = dxt_iwi(0x0D, dome(64, 10))
 
     def test_relief_lightens_bumps(self):
-        baked = bake.bake_color(self.color, self.normal, None, 256)
+        baked = bake.bake_color(self.color, 256, self.normal)
         fmt, width, height, levels = modify._iwi_levels(baked)
         self.assertEqual((width, height, len(levels)), (64, 64, 7))
         image = bake.decode(fmt, width, height, levels[0]).astype(int)
@@ -96,7 +121,7 @@ class BakeTest(unittest.TestCase):
         self.assertLess(abs(image[2, 2, 0] - 128), 8)  # flat surroundings keep their color
 
     def test_shrinks_to_side(self):
-        baked = bake.bake_color(self.color, self.normal, None, 16)
+        baked = bake.bake_color(self.color, 16, self.normal)
         self.assertEqual(modify._iwi_levels(baked)[1:3], (16, 16))
         self.assertEqual(struct.unpack_from("<I", baked, 0x0C)[0], len(baked))
 
@@ -104,14 +129,28 @@ class BakeTest(unittest.TestCase):
         dull = dxt_iwi(0x0D, np.zeros((64, 64, 4), np.uint8))
         shiny = dxt_iwi(0x0D, np.full((64, 64, 4), 255, np.uint8))
         def level(spec):
-            baked = bake.bake_color(self.color, self.normal, spec, 256)
+            baked = bake.bake_color(self.color, 256, self.normal, spec)
             return bake.decode(0x0B, 64, 64, modify._iwi_levels(baked)[3][0])[30:35, 30:35, 0].astype(int).mean()
         self.assertGreater(level(shiny), level(dull) + 20)
 
+    def test_detail_is_added_less_half(self):
+        detail = np.full((16, 16, 4), 128, np.uint8)
+        detail[:8] = 192  # top half lighter by a quarter
+        baked = bake.bake_color(self.color, 64, detail=dxt_iwi(0x0B, detail), scale=(1, 2))
+        image = bake.decode(0x0B, 64, 64, modify._iwi_levels(baked)[3][0]).astype(int)
+        self.assertLess(abs(image[4, 4, 0] - 192), 8)  # 128 + 192 - 128
+        self.assertLess(abs(image[20, 4, 0] - 128), 8)
+        self.assertLess(abs(image[36, 4, 0] - 192), 8)  # the second repeat
+
     def test_crispy_bakes_color_maps(self):
         crispy = modify.Crispy({"images/wall.iwi": {modify.SEMANTIC_COLOR}}, texture_cap=32)
-        crispy.bakes = {"images/wall.iwi": ("images/wall_n.iwi", None)}
+        crispy.bakes = {"images/wall.iwi": bake.Bake("images/wall_n.iwi")}
         crispy.read = {"images/wall_n.iwi": self.normal}.__getitem__
         baked = crispy("images/wall.iwi", self.color)
         self.assertEqual(modify._iwi_levels(baked)[1:3], (32, 32))
         self.assertNotEqual(baked, modify.cap_texture(self.color, 32))
+
+    def test_crispy_flattens_detail_maps(self):
+        crispy = modify.Crispy({"images/grit.iwi": {modify.SEMANTIC_COLOR}}, flat_details={"images/grit.iwi"})
+        flat = crispy("images/grit.iwi", dxt_iwi(0x0B, np.zeros((64, 64, 4), np.uint8)))
+        self.assertEqual(modify._iwi_levels(flat)[3][0], modify.NEUTRAL_DETAIL[0x0B])

@@ -8,10 +8,10 @@ The "crispy" profile:
   textures  World and model textures, found through the materials that use
             them. Color maps lose mip levels until one texel covers about the
             same world size everywhere (see the density module), or above
-            256 px where that can't be measured. Detail maps lose levels
-            until their texels match the color map's. Normal maps become
-            flat and specular maps black, at 4 px, after their relief and
-            shine are baked into the color maps (see the bake module).
+            256 px where that can't be measured. Normal maps become flat,
+            specular maps black and detail maps neutral gray, at 4 px,
+            after their relief, shine and detail are baked into the color
+            maps (see the bake module).
   models    Each model keeps only its finest level of detail, simplified
             to a fixed geometric error (see the models module).
   maps      Directional lightmaps become plain ones, and vertices lose their
@@ -30,7 +30,10 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from cod2minify.bake import Bake
 
 IWI_HEADER = 0x1C
 DXT_BLOCK = {0x0B: 8, 0x0C: 16, 0x0D: 16}
@@ -59,42 +62,35 @@ def material_textures(data: bytes) -> list[tuple[str, str]]:
     return out
 
 
-def detail_scale(data: bytes) -> float | None:
-    """How many times the detail map repeats across the color map (the larger of x and y)."""
-    name = data.find(b"detailScale\0")
-    at = data.find(struct.pack("<I", name)) if name > 0 else -1
-    if at < 0:
-        return None
-    x, y = struct.unpack_from("<ff", data, at + 4)
-    return max(x, y)
+def material_constants(data: bytes) -> dict[str, tuple[float, float, float, float]]:
+    """A material's shader constants by name, e.g. detailScale."""
+    if len(data) < 0x44:
+        return {}
+    _, count, _, _, table = struct.unpack_from("<HHIII", data, 0x34)
+    out = {}
+    for i in range(count):
+        name, *value = struct.unpack_from("<I4f", data, table + 20 * i)
+        out[_cstr(data, name)] = tuple(value)
+    return out
 
 
-def detail_caps(materials: list[bytes], texture_size: Callable[[str], int | None]) -> dict[str, int]:
-    """Size limits for detail maps, so their texels match the color map's.
+def detail_scale(data: bytes) -> tuple[float, float] | None:
+    """How many times the detail map repeats across the color map, in x and y."""
+    value = material_constants(data).get("detailScale")
+    return value[:2] if value else None
 
-    texture_size gives each color map's larger side as it will be built.
 
-    Shaders add the detail map, sampled at the color map's coordinates times
-    detailScale, to the color map. Capped at (color size / scale), each
-    detail texel covers exactly one color texel, so the two line up instead
-    of the detail map showing as fine noise over coarse color.
-    """
-    caps: dict[str, int] = {}
-    cap = 1 << 16
+def detail_maps(materials: list[bytes]) -> set[str]:
+    """Images that materials use only as detail maps."""
+    details: set[str] = set()
     colors: set[str] = set()
     for data in materials:
-        textures = material_textures(data)
-        colors.update(image for slot, image in textures if slot == "colorMap")
-        details = [image for slot, image in textures if slot == "detailMap"]
-        scale = detail_scale(data)
-        color = next((image for slot, image in textures if slot == "colorMap"), None)
-        size = texture_size(color) if color else None
-        if not details or not scale or not size:
-            continue
-        limit = 1 << max(0, int(size / scale).bit_length() - 1)
-        for image in details:
-            caps[image] = min(caps.get(image, cap), limit)
-    return {image: limit for image, limit in caps.items() if image not in colors}
+        for slot, image in material_textures(data):
+            if slot == "detailMap":
+                details.add(image)
+            elif slot == "colorMap":
+                colors.add(image)
+    return details - colors
 
 
 def texture_size(data: bytes) -> int | None:
@@ -197,6 +193,12 @@ def solid_texture(data: bytes, block: dict[int, bytes], size: int = 4) -> bytes 
 _GRAY = struct.pack("<HHI", 0x8410, 0x8410, 0)
 FLAT_NORMAL = {0x0B: _GRAY, 0x0C: b"\x88" * 8 + _GRAY, 0x0D: b"\x80\x80" + bytes(6) + _GRAY}
 BLACK = {0x0B: bytes(8), 0x0C: bytes(16), 0x0D: bytes(16)}
+# Neutral detail: shaders add the detail map less 0.5. DXT1's 3-color mode (c0 <= c1) has the exact
+# midpoint of two grays a step apart; DXT3/5 colors are always 4-color, so they alternate the two
+# thirds between, which average to it.
+_MID_GRAY = struct.pack("<HHI", 0x8410, 0x7BEF, 0xBBEEBBEE)
+NEUTRAL_DETAIL = {0x0B: struct.pack("<HHI", 0x7BEF, 0x8410, 0xAAAAAAAA),
+                  0x0C: b"\xff" * 8 + _MID_GRAY, 0x0D: b"\xff\xff" + bytes(6) + _MID_GRAY}
 
 
 # Models
@@ -385,7 +387,7 @@ def reencode_mp3(data: bytes, rate: int, bitrate: str = "48k") -> bytes | None:
 @dataclass
 class Crispy:
     roles: dict[str, set[int]] = field(default_factory=dict)
-    detail_caps: dict[str, int] = field(default_factory=dict)
+    flat_details: set[str] = field(default_factory=set)  # detail maps, made neutral once baked into color maps
     texture_sides: dict[str, int] = field(default_factory=dict)  # from texel density; see the density module
     texture_cap: int = 256
     sound_rate: int = 22050
@@ -393,13 +395,13 @@ class Crispy:
     flat_maps: bool = True  # plain lightmaps, no vertex tangents
     model_errors: dict[str, float] = field(default_factory=dict)  # xmodelsurfs -> error in world units
     simplifier: object = None  # a models.Simplifier, when model_errors is set
-    bakes: dict[str, tuple[str, str | None]] = field(default_factory=dict)  # color -> (normal, specular); see the bake module
+    bakes: dict[str, Bake] = field(default_factory=dict)  # color map -> what to bake into it; see the bake module
     read: Callable[[str], bytes] | None = None  # reads source files, for baking
 
     def memory_estimate(self, name: str, size: int) -> int:
         """Rough peak memory to modify a file of this uncompressed size, for scheduling."""
         if name in self.bakes:
-            return 450 * size  # full-size float images of the color, normal and specular maps
+            return 450 * size  # full-size float images of the color, normal, specular and detail maps
         if name in self.model_errors:
             return (64 << 20) + 8 * size
         if name.endswith(".d3dbsp"):
@@ -418,11 +420,14 @@ class Crispy:
                 return solid_texture(data, FLAT_NORMAL)
             if roles == {SEMANTIC_SPECULAR}:
                 return solid_texture(data, BLACK)
-            side = self.detail_caps.get(name) or self.texture_sides.get(name) or self.texture_cap
+            if name in self.flat_details:
+                return solid_texture(data, NEUTRAL_DETAIL)
+            side = self.texture_sides.get(name) or self.texture_cap
             if name in self.bakes and self.read:
                 from cod2minify.bake import bake_color
-                normal, spec = self.bakes[name]
-                baked = bake_color(data, self.read(normal), self.read(spec) if spec else None, side)
+                bake = self.bakes[name]
+                baked = bake_color(data, side, *(self.read(image) if image else None
+                                                 for image in (bake.normal, bake.spec, bake.detail)), bake.scale)
                 if baked is not None:
                     return baked
             return cap_texture(data, side)

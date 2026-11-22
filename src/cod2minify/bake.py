@@ -1,8 +1,13 @@
-"""Bake normal and specular maps into color maps, as cues that work under any lighting.
+"""Bake normal, specular and detail maps into color maps.
 
-The crispy profile flattens normal and specular maps. Before it does, their
-information goes into the color map:
+The crispy profile flattens normal, specular and detail maps. Before it
+does, their information goes into the color map:
 
+  detail  The detail map, tiled detailScale times across in x and y, is
+          added less 0.5, as the shaders do. Detail finer than the color
+          map's texels averages out, so each color map keeps as much detail
+          as its size can show, whatever other materials share the detail
+          map.
   relief  Curvature from the normal map (the divergence of its x and y
           components): recesses like mortar, cracks and seams get darker,
           raised edges lighter. It's measured on a fixed scale, so a subtle
@@ -17,13 +22,20 @@ image varies, so the y term's sign is picked per texture: on real relief the
 x and y halves of the divergence agree. Model atlases mix orientations, and
 keep the default.
 
+A color map shared by materials with different detail settings takes the
+most common setting. Detail scales must be whole numbers, so the tiled detail
+map lines up where the color map repeats; the few others lose their detail.
+
 The baked texture is built at full size, then shrunk to the size the rest of
 the profile picks with 2x2 averages, like the game's own mip levels.
 """
 
 from __future__ import annotations
 
-from cod2minify.modify import DXT_BLOCK, _iwi_levels, _write_iwi, material_textures
+from collections import Counter
+from typing import NamedTuple
+
+from cod2minify.modify import DXT_BLOCK, _iwi_levels, _write_iwi, detail_scale, material_textures
 
 RELIEF = 0.35  # brightness change at full curvature
 GLINT = 0.45   # highlight strength on glossy raised edges
@@ -32,42 +44,68 @@ SIGMA = 1.0  # texels of smoothing before measuring curvature
 ENCODER_LEVEL = 5  # quicktex preset
 
 
-def bake_sources(materials: list[bytes], exists) -> dict[str, tuple[str, str | None]]:
-    """color map -> (normal map, specular map or None), from the first material that has a real normal map.
+class Bake(NamedTuple):
+    """What to bake into a color map: images, and the detail map's (x, y) scale."""
+    normal: str | None = None
+    spec: str | None = None
+    detail: str | None = None
+    scale: tuple[float, float] | None = None
 
-    A few color maps are shared by materials with different normal maps; those follow the first
-    material in the given order. exists tells whether an image can be read.
+
+def bake_sources(materials: list[bytes], exists) -> dict[str, Bake]:
+    """color map -> what to bake into it.
+
+    The normal and specular maps come from the first material with a real
+    normal map; a few color maps are shared by materials with different ones.
+    The detail map and scale are the most common among the materials, ties
+    going to the first. exists tells whether an image can be read.
     """
-    out: dict[str, tuple[str, str | None]] = {}
+    normals: dict[str, tuple[str, str | None]] = {}
+    details: dict[str, Counter] = {}
     for data in materials:
         slots = dict(material_textures(data))
-        color, normal, spec = slots.get("colorMap"), slots.get("normalMap"), slots.get("specularMap")
-        if not color or color in out or not normal or "$" in normal or not exists(normal):
+        color, normal, spec, detail = (slots.get(slot) for slot in ("colorMap", "normalMap", "specularMap", "detailMap"))
+        if not color:
             continue
-        out[color] = (normal, spec if spec and "$" not in spec and exists(spec) else None)
+        if color not in normals and normal and "$" not in normal and exists(normal):
+            normals[color] = (normal, spec if spec and "$" not in spec and exists(spec) else None)
+        scale = detail_scale(data) if detail and exists(detail) else None
+        if scale and all(s >= 1 and s == int(s) for s in scale):
+            details.setdefault(color, Counter())[detail, scale] += 1
+    out = {}
+    for color in sorted(normals.keys() | details.keys()):
+        normal, spec = normals.get(color, (None, None))
+        detail, scale = details[color].most_common(1)[0][0] if color in details else (None, None)
+        out[color] = Bake(normal, spec, detail, scale)
     return out
 
 
-def bake_color(color: bytes, normal: bytes, spec: bytes | None, side: int) -> bytes | None:
-    """The color map with relief and glints baked in, at most side px on each side, or None to leave it alone."""
+def bake_color(color: bytes, side: int, normal: bytes | None = None, spec: bytes | None = None,
+               detail: bytes | None = None, scale: tuple[float, float] | None = None) -> bytes | None:
+    """The color map with detail, relief and glints baked in, at most side px on each side, or None to leave it alone."""
     import numpy as np
 
     parsed = _iwi_levels(color)
-    normal_image = _full_size(normal)
-    if not parsed or normal_image is None:
+    normal_image = _full_size(normal) if normal else None
+    detail_image = _full_size(detail) if detail and scale else None
+    if not parsed or (normal_image is None and detail_image is None):
         return None
     fmt, width, height, levels = parsed
     image = decode(fmt, width, height, levels[0]).astype(np.float64) / 255
     if fmt == 0x0B and (image[..., 3] < 1).any():
         return None  # DXT1 cut-out: the encoder has no 1-bit alpha
-    curv = curvature(_resize(normal_image, width, height))
-    image[..., :3] *= (1 + RELIEF * curv)[..., None]
-    spec_image = _full_size(spec) if spec else None
-    if spec_image is not None:
-        spec_image = _resize(spec_image, width, height)
-        gloss = np.clip((spec_image[..., 3] - 0.1) / 0.35, 0, 1)
-        edge = np.clip(curv, 0, 1) ** (1 + 2 * gloss)
-        image[..., :3] += GLINT * spec_image[..., :3] * ((0.5 + 0.5 * gloss) * edge)[..., None]
+    # The shaders add the detail map before lighting, so it goes in before relief and glints.
+    if detail_image is not None:
+        image[..., :3] += _tile(detail_image, width, height, scale)[..., :3] - 0.5
+    if normal_image is not None:
+        curv = curvature(_resize(normal_image, width, height))
+        image[..., :3] *= (1 + RELIEF * curv)[..., None]
+        spec_image = _full_size(spec) if spec else None
+        if spec_image is not None:
+            spec_image = _resize(spec_image, width, height)
+            gloss = np.clip((spec_image[..., 3] - 0.1) / 0.35, 0, 1)
+            edge = np.clip(curv, 0, 1) ** (1 + 2 * gloss)
+            image[..., :3] += GLINT * spec_image[..., :3] * ((0.5 + 0.5 * gloss) * edge)[..., None]
     image = np.clip(image, 0, 1)
 
     # Shrink like cap_texture: halve while above side, keeping DXT's 4 px minimum.
@@ -122,13 +160,25 @@ def _full_size(data: bytes):
 
 def _resize(image, width: int, height: int):
     """Bilinear resize, wrapping at the edges."""
+    return _tile(image, width, height, (1, 1), shrink=False)
+
+
+def _tile(image, width: int, height: int, scale: tuple[float, float], shrink: bool = True):
+    """The image repeated scale (x, y) times across width x height px, bilinear and wrapping at the edges.
+
+    With shrink, the image is first averaged down on each axis until its texels are no finer than the
+    output's, as anisotropic filtering would.
+    """
     import numpy as np
 
-    for axis, size in ((0, height), (1, width)):
+    for axis, size, repeats in ((0, height, scale[1]), (1, width, scale[0])):
+        while shrink and image.shape[axis] > 1 and image.shape[axis] * repeats > size:
+            image = _halve_axis(image, axis)
         src = image.shape[axis]
-        if src == size:
+        if src * repeats == size and repeats == int(repeats):
+            image = np.concatenate([image] * int(repeats), axis)
             continue
-        x = (np.arange(size) + 0.5) * src / size - 0.5
+        x = (np.arange(size) + 0.5) * src * repeats / size - 0.5
         lo = np.floor(x).astype(int)
         t = (x - lo).reshape([-1 if a == axis else 1 for a in range(image.ndim)])
         image = np.take(image, lo % src, axis) * (1 - t) + np.take(image, (lo + 1) % src, axis) * t
@@ -137,12 +187,18 @@ def _resize(image, width: int, height: int):
 
 def _halve(image):
     """The next mip level: 2x2 averages (2x1 once a side reaches 1)."""
-    height, width = image.shape[:2]
-    if height > 1:
-        image = (image[0:height // 2 * 2:2] + image[1:height // 2 * 2:2]) / 2
-    if width > 1:
-        image = (image[:, 0:width // 2 * 2:2] + image[:, 1:width // 2 * 2:2]) / 2
+    for axis in (0, 1):
+        if image.shape[axis] > 1:
+            image = _halve_axis(image, axis)
     return image
+
+
+def _halve_axis(image, axis: int):
+    """Pairs of rows (axis 0) or columns (axis 1) averaged."""
+    import numpy as np
+
+    even = 2 * (image.shape[axis] // 2)
+    return (np.take(image, range(0, even, 2), axis) + np.take(image, range(1, even, 2), axis)) / 2
 
 
 # DXT1/3/5 (BC1/2/3)

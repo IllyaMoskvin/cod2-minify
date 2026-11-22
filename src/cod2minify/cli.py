@@ -13,7 +13,7 @@ from cod2minify.bake import bake_sources
 from cod2minify.build import build_clear, build_remove
 from cod2minify.check import check
 from cod2minify.models import Simplifier
-from cod2minify.modify import Crispy, detail_caps, texture_roles, texture_size, xmodel_lod_names
+from cod2minify.modify import Crispy, detail_maps, texture_roles, xmodel_lod_names
 from cod2minify.roots import add_stock_roots
 from cod2minify.vfs import FileSystem
 
@@ -111,13 +111,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         materials = [fs.read(name) for name in sorted(keep) if name.startswith("materials/") and name.count("/") == 1]
         crispy = Crispy(texture_roles(materials))
         crispy.texture_sides = density.plan_for(fs, keep, args.texel_density)
-
-        def side(image: str) -> int | None:
-            if image in crispy.texture_sides:
-                return crispy.texture_sides[image]
-            size = texture_size(fs.read(image)) if image in fs else None
-            return min(size, crispy.texture_cap) if size else None
-        crispy.detail_caps = detail_caps(materials, side)
+        crispy.flat_details = detail_maps(materials)
         crispy.bakes = bake_sources(materials, fs.__contains__)
         crispy.read = fs.read
         if crispy.single_lod:
