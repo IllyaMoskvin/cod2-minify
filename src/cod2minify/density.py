@@ -5,6 +5,9 @@ triangle's area in texture space with its area in the world gives the
 texture's density on that triangle. Sizing every texture so its densest use
 lands near one target gives the whole game a consistent pixel size.
 
+Maps place models at their own scales (misc_model's modelscale), so a model
+is measured at each scale it's placed at, weighted by how often.
+
 Positions in skinned models are relative to each vertex's bone. Bones move
 rigidly, so triangles whose vertices share a bone keep their true area;
 the others are skipped.
@@ -13,11 +16,11 @@ the others are skipped.
 from __future__ import annotations
 
 import struct
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import numpy as np
 
-from cod2minify.formats import _cstr
+from cod2minify.formats import _cstr, read_bsp
 
 _VERTEX = np.dtype([("xyz", "<f4", 3), ("normal", "<f4", 3), ("color", "u1", 4), ("st", "<f4", 2),
                     ("lightmap", "<f4", 2), ("tangent", "<f4", 3), ("binormal", "<f4", 3)])
@@ -31,8 +34,11 @@ class Samples:
     def __init__(self) -> None:
         self._data: dict[str, tuple[list, list]] = defaultdict(lambda: ([], []))
 
-    def add(self, material: str, positions: np.ndarray, coords: np.ndarray) -> None:
-        """positions: (n, 3, 3) triangle corners; coords: (n, 3, 2) their texture coordinates."""
+    def add(self, material: str, positions: np.ndarray, coords: np.ndarray, weight: float = 1.0) -> None:
+        """positions: (n, 3, 3) triangle corners; coords: (n, 3, 2) their texture coordinates.
+
+        weight multiplies the triangles' areas, e.g. for a model placed several times.
+        """
         if not len(positions):
             return
         p, st = positions.astype(np.float64), coords.astype(np.float64)
@@ -43,7 +49,7 @@ class Samples:
         if ok.any():
             densities, areas = self._data[material.lower()]
             densities.append(np.sqrt(texture_area[ok] / area[ok]))
-            areas.append(area[ok])
+            areas.append(area[ok] * weight)
 
     def medians(self) -> dict[str, float]:
         """Area-weighted median density per material."""
@@ -125,19 +131,38 @@ def xmodel_lods(data: bytes) -> list[tuple[str, list[str]]]:
     return out
 
 
-def add_model(samples: Samples, xmodel: bytes, surfaces: bytes) -> None:
-    """The finest level of detail of a model, by material."""
+def add_model(samples: Samples, xmodel: bytes, surfaces: bytes, scales: dict[float, int] | None = None) -> None:
+    """The finest level of detail of a model, by material.
+
+    scales: scale -> how many times the model is placed at it (default: once at its own size).
+    """
     lods = xmodel_lods(xmodel)
     if not lods:
         return
     for (coords, positions, bones, triangles), material in zip(read_surfaces(surfaces), lods[0][1]):
         rigid = (bones[triangles[:, 0]] == bones[triangles[:, 1]]) & (bones[triangles[:, 1]] == bones[triangles[:, 2]])
-        samples.add(material, positions[triangles[rigid]], coords[triangles[rigid]])
+        for scale, count in (scales or {1.0: 1}).items():
+            samples.add(material, positions[triangles[rigid]] * scale, coords[triangles[rigid]], count)
+
+
+def placed_scales(bsp: bytes, into: dict[str, Counter]) -> None:
+    """Count the scales a map places each model at: xmodel name -> scale -> count."""
+    for entity in read_bsp(bsp).entities:
+        if entity.get("classname") == "misc_model" and "model" in entity:
+            try:
+                scale = float(entity.get("modelscale", 1))
+            except ValueError:
+                scale = 1.0
+            if scale > 0:
+                into[entity["model"].lower()][round(scale, 2)] += 1
 
 
 def plan_sizes(densities: dict[str, float], color_maps: dict[str, list[str]], sizes: dict[str, tuple[int, int]],
                target: float, smallest: int = 4, scale: dict[str, float] | None = None) -> dict[str, int]:
-    """New larger side per texture, halving while its densest use stays at or above target texels per unit.
+    """New larger side per texture: the power of two that brings its densest use closest to target texels per unit.
+
+    Closest is by ratio, so densities land within a factor of sqrt(2) of the
+    target unless the texture is already too small or reaches smallest.
 
     densities: material -> texture units per world unit. color_maps:
     texture -> the materials that use it as their color map. sizes: texture
@@ -154,7 +179,7 @@ def plan_sizes(densities: dict[str, float], color_maps: dict[str, list[str]], si
         side = max(width, height)
         texels = max(measured) * (width * height) ** 0.5  # texels per unit at full size
         new = side
-        while new > smallest and texels * (new / 2) / side >= target:
+        while new > smallest and texels * (new / 2) / side >= target / 2 ** 0.5:
             new //= 2
         out[texture] = new
     return out
@@ -172,10 +197,14 @@ def plan_for(fs, keep: set[str], target: float) -> dict[str, int]:
 
     samples = Samples()
     scale: dict[str, float] = {}
+    placed: dict[str, Counter] = defaultdict(Counter)
     for name in sorted(keep):
         if name.startswith("maps/mp/") and name.endswith(".d3dbsp"):
-            add_bsp(samples, fs.read(name))
-        elif name.startswith("xmodel/") and name in fs:
+            data = fs.read(name)
+            add_bsp(samples, data)
+            placed_scales(data, placed)
+    for name in sorted(keep):
+        if name.startswith("xmodel/") and name in fs:
             data = fs.read(name)
             try:
                 lods = xmodel_lods(data)
@@ -183,7 +212,7 @@ def plan_for(fs, keep: set[str], target: float) -> dict[str, int]:
                 continue
             surfaces = f"xmodelsurfs/{lods[0][0].lower()}" if lods else None
             if surfaces in keep and surfaces in fs:
-                add_model(samples, data, fs.read(surfaces))
+                add_model(samples, data, fs.read(surfaces), placed.get(name.lower()))
                 if name.startswith("xmodel/viewmodel_"):
                     scale.update((m.lower(), VIEWMODEL_SCALE) for m in lods[0][1])
     densities = samples.medians()
