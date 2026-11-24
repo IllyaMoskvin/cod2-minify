@@ -54,6 +54,13 @@ class DensityTest(unittest.TestCase):
         plan = density.plan_sizes({"a": 1.5 / 512, "b": 1.3 / 512}, maps, sizes, 1.0)
         self.assertEqual(plan, {"images/a.iwi": 256, "images/b.iwi": 512})
 
+    def test_shared_textures_follow_their_least_dense_use(self):
+        # The crate maps it at half the wine crate's density: only 512 px gives it 1 texel per unit.
+        sizes = {"images/crates.iwi": (512, 512)}
+        plan = density.plan_sizes({"wine": 2 / 512, "crate": 1 / 512}, {"images/crates.iwi": ["wine", "crate"]},
+                                  sizes, 1.0)
+        self.assertEqual(plan, {"images/crates.iwi": 512})
+
     def test_counts_placed_model_scales(self):
         placed = collections.defaultdict(collections.Counter)
         density.placed_scales(bsp('{ "classname" "misc_model" "model" "xmodel/Bush" "modelscale" "0.5" }\n'

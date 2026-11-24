@@ -2,8 +2,10 @@
 
 Maps and models both store texture coordinates per vertex. Comparing each
 triangle's area in texture space with its area in the world gives the
-texture's density on that triangle. Sizing every texture so its densest use
-lands near one target gives the whole game a consistent pixel size.
+texture's density on that triangle. Sizing every texture so its least dense
+use lands near one target gives the whole game a consistent pixel size: a
+texture shared by several materials is sized for the one that stretches it
+most, so none of them looks blurrier than the rest of the world.
 
 Maps place models at their own scales (misc_model's modelscale), so a model
 is measured at each scale it's placed at, weighted by how often.
@@ -159,7 +161,7 @@ def placed_scales(bsp: bytes, into: dict[str, Counter]) -> None:
 
 def plan_sizes(densities: dict[str, float], color_maps: dict[str, list[str]], sizes: dict[str, tuple[int, int]],
                target: float, smallest: int = 4, scale: dict[str, float] | None = None) -> dict[str, int]:
-    """New larger side per texture: the power of two that brings its densest use closest to target texels per unit.
+    """New larger side per texture: the power of two that brings its least dense use closest to target texels per unit.
 
     Closest is by ratio, so densities land within a factor of sqrt(2) of the
     target unless the texture is already too small or reaches smallest.
@@ -177,7 +179,7 @@ def plan_sizes(densities: dict[str, float], color_maps: dict[str, list[str]], si
             continue
         width, height = sizes[texture]
         side = max(width, height)
-        texels = max(measured) * (width * height) ** 0.5  # texels per unit at full size
+        texels = min(measured) * (width * height) ** 0.5  # texels per unit at full size
         new = side
         while new > smallest and texels * (new / 2) / side >= target / 2 ** 0.5:
             new //= 2
