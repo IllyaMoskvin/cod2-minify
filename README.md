@@ -89,7 +89,9 @@ hook/build/decode-check.exe build/main/*.iwd
 - Models keep only their finest level of detail, which is all the game draws with the community patch's `ForceMaxDetail`, and are simplified to a fixed geometric error: `--model-error` world units, 2 by default (0 keeps models as they are). First-person models aren't simplified: they're always close to the camera, and details like iron sights have to line up. Texture coordinates count towards the error, so texture mapping doesn't stretch; open borders are locked, so parts don't come apart; parts small enough to vanish are kept as they were; skinned models are simplified one bone at a time.
 - WAVs are resampled to 22,050 Hz, and MP3s are re-encoded as mono at 22,050 Hz if `ffmpeg` is on the PATH.
 
-Menus, fonts, the HUD and skies are left alone.
+- Images drawn on screen (menus, fonts, the HUD, loading screens) lose their mip levels, and their materials sample them with linear filtering whatever `r_textureMode` says, so text and icons stay readable at any resolution. An image that's also used on 3D surfaces is left alone.
+
+Skies are left alone.
 
 Modified files have new CRCs, so archive checksums change: everyone who plays together, the server included, needs the same build. Pair it with `+set r_textureMode nearest` for point-filtered textures, and `+set r_picmip_manual 1 +set r_picmip 0` so the game doesn't pick a lower texture quality on its own and halve the textures again.
 

@@ -35,19 +35,71 @@ class TextureTest(unittest.TestCase):
         self.assertEqual(levels[0], modify.FLAT_NORMAL[0x0D])
 
 
-def material(textures: list[tuple[str, str]], scale: float | tuple[float, float] | None) -> bytes:
-    """A material with the given (slot, image) textures and an optional detailScale (x, y, or both)."""
+def material(textures: list[tuple], scale: float | tuple[float, float] | None) -> bytes:
+    """A material with the given (slot, image) or (slot, image, flags) textures and an optional detailScale.
+
+    flags is the entry's middle word: sampler in byte 0, semantic in byte 1 (color, no sampler, if left out).
+    detailScale is x, y, or both.
+    """
     strings = bytearray()
     def string(text: str) -> int:
         strings.extend(text.encode() + b"\0")
         return 0x100 + len(strings) - len(text) - 1
-    entries = b"".join(struct.pack("<III", string(slot), 0x200, string(image)) for slot, image in textures)
+    entries = b"".join(struct.pack("<III", string(t[0]), t[2] if len(t) > 2 else 0x200, string(t[1])) for t in textures)
     x, y = scale if isinstance(scale, tuple) else (scale, scale)
     constant = struct.pack("<I4f", string("detailScale"), x, y, 0, 0) if scale else b""
     head = bytearray(0x44)
     struct.pack_into("<HHIII", head, 0x34, len(textures), 1 if scale else 0, 0, 0x44, 0x44 + len(entries))
     body = bytes(head) + entries + constant
     return body + bytes(0x100 - len(body)) + bytes(strings)
+
+
+def samplers(data: bytes) -> list[int]:
+    """Each texture entry's flags (sampler and semantic) in a material."""
+    count, _, _, table = struct.unpack_from("<HHII", data, 0x34)
+    return [struct.unpack_from("<I", data, table + 12 * i + 4)[0] for i in range(count)]
+
+
+class TwoDTest(unittest.TestCase):
+    def test_2d_textures_sample_linearly_without_mips(self):
+        # HUD (clamped, default filter), loading screen (anisotropic, point mips), and a debug default.
+        data = material([("colorMap", "hud", 0x30), ("colorMap", "loadscreen", 0x37), ("colorMap", "debug", 0x00),
+                         ("colorMap", "wall", 0x200)], None)
+        self.assertEqual(samplers(modify.linear_2d(data)), [0x32, 0x32, 0x02, 0x200])
+
+    def test_3d_materials_are_left_alone(self):
+        self.assertIsNone(modify.linear_2d(material([("colorMap", "wall", 0x207)], None)))
+
+    def test_drop_mips_keeps_the_top_level(self):
+        for fmt, width, height in ((0x0D, 64, 32), (0x01, 8, 4)):
+            dropped = modify.drop_mips(iwi(fmt, width, height))
+            top = modify._mip_sizes(fmt, width, height)[0]
+            self.assertEqual(len(dropped), modify.IWI_HEADER + top)
+            self.assertEqual(dropped[modify.IWI_HEADER:], bytes(top))  # level 0 is filled with zeros
+            self.assertTrue(dropped[5] & modify.IWI_NO_MIPMAPS)
+            self.assertEqual(struct.unpack_from("<II", dropped, 0x0C), (len(dropped), modify.IWI_HEADER))
+
+    def test_drop_mips_skips_what_it_cant_or_neednt_change(self):
+        flagged = bytearray(iwi(0x0B, 16, 16))
+        flagged[5] |= modify.IWI_NO_MIPMAPS
+        cube = bytearray(iwi(0x0B, 16, 16))
+        cube[5] |= modify.IWI_CUBE
+        unknown = b"IWi\x05\x06" + bytes(23 + 64)
+        for data in (bytes(flagged), bytes(cube), unknown):
+            self.assertIsNone(modify.drop_mips(data))
+
+    def test_crispy_treats_only_2d_only_images_as_2d(self):
+        crispy = modify.Crispy({"images/hud.iwi": {modify.SEMANTIC_2D},
+                                "images/white.iwi": {modify.SEMANTIC_2D, modify.SEMANTIC_COLOR}})
+        self.assertTrue(crispy("images/hud.iwi", iwi(0x0D, 64, 64))[5] & modify.IWI_NO_MIPMAPS)
+        self.assertIsNone(crispy("images/white.iwi", iwi(0x0D, 64, 64)))
+        self.assertEqual(samplers(crispy("materials/fonts/gamefonts", material([("colorMap", "fonts", 0x30)], None))), [0x32])
+
+    def test_materials_at_any_depth(self):
+        self.assertTrue(modify.is_material("materials/fonts/gamefonts"))
+        self.assertTrue(modify.is_material("materials/mtl_dak_crate"))
+        self.assertFalse(modify.is_material("materials/techniques/l_sm_b0c0.tech"))
+        self.assertFalse(modify.is_material("images/hud.iwi"))
 
 
 class DetailTest(unittest.TestCase):

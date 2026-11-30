@@ -18,8 +18,12 @@ The "crispy" profile:
             tangents: with flat normal maps, both look the same.
   sounds    WAVs above 22,050 Hz are resampled to it; MP3s are re-encoded as
             mono at 22,050 Hz (needs ffmpeg on PATH).
+  2D        Images drawn on screen (menus, fonts, the HUD, loading screens)
+            lose their mip levels, and their materials sample them with
+            linear filtering whatever r_textureMode says, so they stay
+            readable at any resolution.
 
-Menus, fonts and other 2D images are left alone.
+Skies are left alone.
 """
 
 from __future__ import annotations
@@ -39,20 +43,50 @@ IWI_HEADER = 0x1C
 DXT_BLOCK = {0x0B: 8, 0x0C: 16, 0x0D: 16}
 
 # Material texture semantics (byte 1 of each texture's flags).
+SEMANTIC_2D = 0  # drawn on screen: menus, fonts, the HUD
 SEMANTIC_COLOR = 2  # color and detail maps on 3D surfaces
 SEMANTIC_NORMAL = 3
 SEMANTIC_SPECULAR = 4
+
+# A texture's sampler (byte 0 of its flags): bits 0-1 the min/mag filter (1 point, 2 linear,
+# 3 anisotropic), bits 2-3 the mip filter (0 none, 1 point, 2 linear), bits 4-5 addressing.
+# A texture with no filter bits set takes the r_textureMode default.
+SAMPLER_FILTER = 0x0F
+SAMPLER_LINEAR = 0x02  # linear min/mag, no mipmaps
+
+# IWI header flags (byte 5).
+IWI_NO_MIPMAPS = 0x02  # the file holds only its top level
+IWI_CUBE = 0x04
+
+# Bytes per pixel of the uncompressed IWI formats: ARGB, RGB, and luminance with alpha.
+UNCOMPRESSED_BPP = {0x01: 4, 0x02: 3, 0x03: 2}
+
+# Files under materials/ that aren't materials.
+NOT_MATERIALS = ("materials/techniques/", "materials/techniquesets/", "materials/shaders/", "materials/statemaps/")
+
+
+def is_material(name: str) -> bool:
+    """Whether a path names a material, at any depth (e.g. materials/fonts/gamefonts)."""
+    return name.startswith("materials/") and not name.startswith(NOT_MATERIALS)
 
 
 def _cstr(data: bytes, offset: int) -> str:
     return data[offset:data.index(b"\0", offset)].decode("latin-1")
 
 
+def _texture_table(data: bytes) -> tuple[int, int]:
+    """(count, offset) of a material's 12-byte texture entries, or (0, 0) if it has none that fit."""
+    if len(data) < 0x40:
+        return 0, 0
+    count, _, _, table = struct.unpack_from("<HHII", data, 0x34)
+    if table + 12 * count > len(data):
+        return 0, 0
+    return count, table
+
+
 def material_textures(data: bytes) -> list[tuple[str, str]]:
     """(slot name, image path) for each texture a material samples, e.g. ("detailMap", "images/x.iwi")."""
-    if len(data) < 0x40:
-        return []
-    count, _, _, table = struct.unpack_from("<HHII", data, 0x34)
+    count, table = _texture_table(data)
     out = []
     for i in range(count):
         slot, _, image = struct.unpack_from("<III", data, table + 12 * i)
@@ -104,9 +138,7 @@ def texture_roles(materials: list[bytes]) -> dict[str, set[int]]:
     """images/<name>.iwi -> the semantics materials use it with."""
     roles: dict[str, set[int]] = {}
     for data in materials:
-        if len(data) < 0x40:
-            continue
-        count, _, _, table = struct.unpack_from("<HHII", data, 0x34)
+        count, table = _texture_table(data)
         for i in range(count):
             _, flags, image = struct.unpack_from("<III", data, table + 12 * i)
             name = _cstr(data, image).lower()
@@ -123,7 +155,10 @@ def _mip_sizes(fmt: int, width: int, height: int) -> list[int]:
     sizes, level = [], 0
     while True:
         w, h = max(1, width >> level), max(1, height >> level)
-        sizes.append(((w + 3) // 4) * ((h + 3) // 4) * DXT_BLOCK[fmt])
+        if fmt in DXT_BLOCK:
+            sizes.append(((w + 3) // 4) * ((h + 3) // 4) * DXT_BLOCK[fmt])
+        else:
+            sizes.append(w * h * UNCOMPRESSED_BPP[fmt])
         if w == 1 and h == 1:
             return sizes
         level += 1
@@ -144,9 +179,13 @@ def _write_iwi(header: bytes, width: int, height: int, levels: list[bytes]) -> b
     return bytes(out) + body
 
 
-def _iwi_levels(data: bytes) -> tuple[int, int, int, list[bytes]] | None:
-    """(format, width, height, levels largest first), or None if this isn't a plain DXT texture."""
-    if len(data) < IWI_HEADER or data[:3] != b"IWi" or data[4] not in DXT_BLOCK:
+def _iwi_levels(data: bytes, uncompressed: bool = False) -> tuple[int, int, int, list[bytes]] | None:
+    """(format, width, height, levels largest first), or None if this isn't a plain DXT texture.
+
+    uncompressed: also read ARGB, RGB and luminance-alpha textures.
+    """
+    formats = {**DXT_BLOCK, **UNCOMPRESSED_BPP} if uncompressed else DXT_BLOCK
+    if len(data) < IWI_HEADER or data[:3] != b"IWi" or data[4] not in formats:
         return None
     fmt = data[4]
     width, height = struct.unpack_from("<HH", data, 6)
@@ -187,6 +226,34 @@ def solid_texture(data: bytes, block: dict[int, bytes], size: int = 4) -> bytes 
     fmt = parsed[0]
     levels = [block[fmt] * (n // DXT_BLOCK[fmt]) for n in _mip_sizes(fmt, size, size)]
     return _write_iwi(data, size, size, levels)
+
+
+def drop_mips(data: bytes) -> bytes | None:
+    """The texture's top level alone, flagged as having no mipmaps, or None if there's nothing to drop."""
+    if len(data) < IWI_HEADER or data[5] & (IWI_NO_MIPMAPS | IWI_CUBE):
+        return None
+    parsed = _iwi_levels(data, uncompressed=True)
+    if not parsed or len(parsed[3]) == 1:
+        return None
+    _, width, height, levels = parsed
+    out = bytearray(_write_iwi(data, width, height, levels[:1]))
+    out[5] |= IWI_NO_MIPMAPS
+    return bytes(out)
+
+
+def linear_2d(data: bytes) -> bytes | None:
+    """The material with its 2D textures sampled linearly without mipmaps, or None if nothing changes.
+
+    A material's own filter overrides r_textureMode, so 2D draws look the same in every mode. The
+    addressing bits are kept.
+    """
+    count, table = _texture_table(data)
+    out = bytearray(data)
+    for i in range(count):
+        at = table + 12 * i + 4  # flags: sampler, then semantic
+        if out[at + 1] == SEMANTIC_2D:
+            out[at] = (out[at] & ~SAMPLER_FILTER & 0xFF) | SAMPLER_LINEAR
+    return bytes(out) if out != data else None
 
 
 # Flat normal: x = y = 0.5. Normal maps keep x in alpha and y in green.
@@ -412,10 +479,14 @@ class Crispy:
 
     def __call__(self, name: str, data: bytes) -> bytes | None:
         """The modified file, or None to keep it as it is."""
+        if is_material(name):
+            return linear_2d(data)
         if name.endswith(".iwi"):
             roles = self.roles.get(name)
+            if roles == {SEMANTIC_2D}:
+                return drop_mips(data)  # their materials no longer sample mipmaps
             if not roles or not roles <= {SEMANTIC_COLOR, SEMANTIC_NORMAL, SEMANTIC_SPECULAR} or data[5] == 5:
-                return None  # 2D images and skies stay as they are
+                return None  # images used on screen and in 3D, unused ones, and skies stay as they are
             if roles == {SEMANTIC_NORMAL}:
                 return solid_texture(data, FLAT_NORMAL)
             if roles == {SEMANTIC_SPECULAR}:

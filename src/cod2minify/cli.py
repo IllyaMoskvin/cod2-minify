@@ -13,7 +13,7 @@ from cod2minify.bake import bake_sources
 from cod2minify.build import build_clear, build_remove
 from cod2minify.check import check
 from cod2minify.models import Simplifier
-from cod2minify.modify import Crispy, detail_maps, texture_roles, xmodel_lod_names
+from cod2minify.modify import Crispy, detail_maps, is_material, texture_roles, xmodel_lod_names
 from cod2minify.roots import add_stock_roots
 from cod2minify.vfs import FileSystem
 
@@ -108,7 +108,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     sources = list(fs.base)
     modify = None
     if args.modify == "crispy":
-        materials = [fs.read(name) for name in sorted(keep) if name.startswith("materials/") and name.count("/") == 1]
+        materials = [fs.read(name) for name in sorted(keep) if is_material(name)]
         crispy = Crispy(texture_roles(materials))
         crispy.texture_sides = density.plan_for(fs, keep, args.texel_density)
         crispy.flat_details = detail_maps(materials)
