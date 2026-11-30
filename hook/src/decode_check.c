@@ -6,6 +6,9 @@
 
 #include "hook.c"
 
+/* Outside the game there's no filtering to fix. */
+void crispy_install(void) {}
+
 static uint32_t crc_table[256];
 
 static uint32_t crc32(const uint8_t *p, size_t n) {

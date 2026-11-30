@@ -38,7 +38,7 @@ DECODERS=("$LZMA/LzmaDec.c"
   "$ZSTD"/lib/decompress/{huf_decompress,zstd_ddict,zstd_decompress,zstd_decompress_block}.c)
 
 mkdir -p build
-"$CC" "${FLAGS[@]}" -shared -o build/cod2minify.asi src/hook.c "${DECODERS[@]}"
+"$CC" "${FLAGS[@]}" -shared -o build/cod2minify.asi src/hook.c src/crispy.c "${DECODERS[@]}"
 # Runs the same decoders over built archives, outside the game.
 "$CC" "${FLAGS[@]}" -o build/decode-check.exe src/decode_check.c "${DECODERS[@]}"
 echo "built build/cod2minify.asi and build/decode-check.exe"

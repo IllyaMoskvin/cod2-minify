@@ -28,6 +28,9 @@
  *
  * Nothing is patched unless the code at every hook site matches the
  * expected bytes, so an unknown executable is left alone.
+ *
+ * With the crispy preset, it also fixes the texture filtering that
+ * --modify crispy builds are made for (see crispy.c).
  */
 
 #include <stdarg.h>
@@ -44,6 +47,8 @@
 #define DR_FLAC_NO_STDIO
 #define DR_FLAC_NO_OGG
 #include "dr_flac.h"
+
+#include "hook.h"
 
 #define METHOD_STORED 0
 #define METHOD_LZMA 14
@@ -82,7 +87,7 @@ static struct { uint32_t method; unsigned long entries; unsigned long long bytes
 };
 static int debug;  /* set COD2MINIFY_HOOK_DEBUG=1 to log every entry we decode */
 
-static void log_line(const char *fmt, ...) {
+void log_line(const char *fmt, ...) {
     if (!log_file) return;
     va_list args;
     va_start(args, fmt);
@@ -423,6 +428,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
         log_file = fopen("cod2minify-hook.log", "w");
         debug = getenv("COD2MINIFY_HOOK_DEBUG") != NULL;
         log_line(install() ? "installed: methods %d, %d, %d, %d" : "not installed", METHOD_ZSTD, METHOD_LZMA, METHOD_ZSTD_DXT, METHOD_FLAC_WAV);
+        crispy_install();
     } else if (reason == DLL_PROCESS_DETACH && log_file) {
         LARGE_INTEGER frequency;
         QueryPerformanceFrequency(&frequency);

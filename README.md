@@ -70,7 +70,7 @@ The game can't read any of these on its own. `hook/` has a small plugin that tea
 hook/build.sh
 ```
 
-It needs a 32-bit MinGW-w64 toolchain, and downloads the decoders (zstd, the LZMA decoder from 7-Zip, and dr_flac) on first build. Copy `hook/build/cod2minify.asi` next to the game's executable, alongside an ASI loader. It only patches the v1.3 multiplayer executable, and does nothing if the code it expects isn't there.
+It needs a 32-bit MinGW-w64 toolchain, and downloads the decoders (zstd, the LZMA decoder from 7-Zip, and dr_flac) on first build. Copy `hook/build/cod2minify.asi` next to the game's executable, alongside an ASI loader. It only patches the v1.3 multiplayer executable, and does nothing if the code it expects isn't there. With the crispy preset (see "Lossy changes" below), it also patches the v1.3 renderer DLL's texture filtering, with the same checks.
 
 The build also writes `hook/build/decode-check.exe`, which runs the plugin's decoders over a build's archives and checks every entry against its CRC:
 
@@ -93,7 +93,16 @@ hook/build/decode-check.exe build/main/*.iwd
 
 Skies are left alone.
 
-Modified files have new CRCs, so archive checksums change: everyone who plays together, the server included, needs the same build. Pair it with `+set r_textureMode nearest` for point-filtered textures, and `+set r_picmip_manual 1 +set r_picmip 0` so the game doesn't pick a lower texture quality on its own and halve the textures again.
+Modified files have new CRCs, so archive checksums change: everyone who plays together, the server included, needs the same build.
+
+The hook (see "Better compression" above) can fix the texture filtering these builds are made for. Put a `cod2minify.ini` next to it with:
+
+```
+[cod2minify]
+preset=crispy
+```
+
+Anisotropic filtering then magnifies textures with point filtering instead: crisp texels up close, and no shimmer at a distance. This also covers materials that ask for anisotropic filtering themselves, like the Opel Blitz trucks, which otherwise look blurry. Pair it with `+set r_textureMode anisotropic +set r_anisotropy 16`, and `+set r_picmip_manual 1 +set r_picmip 0` so the game doesn't pick a lower texture quality on its own and halve the textures again.
 
 Model simplification uses [meshoptimizer](https://github.com/zeux/meshoptimizer) through a small helper, built with a 32-bit MinGW-w64 toolchain (it downloads meshoptimizer on first build):
 
