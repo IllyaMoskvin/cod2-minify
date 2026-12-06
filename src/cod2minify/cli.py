@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections import Counter, defaultdict
 from pathlib import Path
 
 from cod2minify import density, overlay, report
@@ -13,7 +12,6 @@ from cod2minify.analysis import Analyzer, Result
 from cod2minify.bake import bake_sources
 from cod2minify.build import build_clear, build_remove
 from cod2minify.check import check
-from cod2minify.models import Simplifier
 from cod2minify.modify import Crispy, detail_maps, is_material, texture_roles, xmodel_lod_names
 from cod2minify.roots import add_stock_roots
 from cod2minify.vfs import FileSystem
@@ -83,37 +81,6 @@ def coarser_lods(fs: FileSystem, keep: set[str]) -> set[str]:
     return coarser - finest
 
 
-def model_errors(fs: FileSystem, keep: set[str], error: float) -> dict[str, float]:
-    """The error to simplify each kept model's finest geometry to, in its own units.
-
-    Maps place models at their own scales (misc_model's modelscale), so the
-    error is divided by the largest one, as for texel density; geometry
-    shared by several models takes the largest over all of them. First-person
-    models are left alone: they're always right in front of the camera, the
-    stock game never reduced them, and details like iron sights have to line
-    up exactly.
-    """
-    placed = defaultdict(Counter)
-    for name in sorted(keep):
-        if name.startswith("maps/mp/") and name.endswith(".d3dbsp"):
-            density.placed_scales(fs.read(name), placed)
-    simplify, first_person = {}, set()
-    for name in keep:
-        if name.startswith("xmodel/") and name in fs:
-            try:
-                lods = xmodel_lod_names(fs.read(name))
-            except (ValueError, IndexError):
-                continue
-            surfaces = f"xmodelsurfs/{lods[0].lower()}" if lods else None
-            if surfaces in keep:
-                if name.startswith("xmodel/viewmodel_"):
-                    first_person.add(surfaces)
-                else:
-                    scale = max(placed.get(name.lower()) or [1.0])
-                    simplify[surfaces] = max(simplify.get(surfaces, 0.0), scale)
-    return {surfaces: error / scale for surfaces, scale in simplify.items() if surfaces not in first_person}
-
-
 def cmd_build(args: argparse.Namespace) -> int:
     fs, result, _ = analyze(args.directory, args.overlay)
     keep = set(report.kept_files(fs, result))
@@ -128,11 +95,6 @@ def cmd_build(args: argparse.Namespace) -> int:
         crispy.read = fs.read
         if crispy.single_lod:
             keep -= coarser_lods(fs, keep)
-        if args.model_error > 0:
-            crispy.model_errors = model_errors(fs, keep, args.model_error)
-            crispy.model_part_error = args.model_part_error
-            crispy.model_normal_weight = args.model_normal_weight
-            crispy.simplifier = Simplifier()
         modify = crispy
     fs.close()
     if args.mode == "remove":
@@ -212,21 +174,6 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument(
         "--texel-density", type=float, default=1.0,
         help="with --modify crispy: texels per world unit to size textures for (default 1, Quake's texture scale)",
-    )
-    build.add_argument(
-        "--model-error", type=float, default=2.0,
-        help="with --modify crispy: simplify models to this geometric error in world units, except first-person "
-        "models (default 2; 0 to keep models as they are; needs simplify/build/simplify.exe)",
-    )
-    build.add_argument(
-        "--model-part-error", type=float, default=0.2,
-        help="with --modify crispy: cap the error of each part of a model at this fraction of its width, "
-        "so small parts keep their shape (default 0.2; 0 for no cap)",
-    )
-    build.add_argument(
-        "--model-normal-weight", type=float, default=0.5,
-        help="with --modify crispy: world units of error that a unit change of normal counts as, "
-        "so curved shapes keep their shading (default 0.5; 0 to ignore normals)",
     )
     build.add_argument(
         "--jobs", type=int, default=os.cpu_count() or 1,

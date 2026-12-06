@@ -86,7 +86,7 @@ hook/build/decode-check.exe build/main/*.iwd
 - Detail maps become neutral gray. First, each is baked into the color maps that use it, tiled at each material's own scale, so a color map keeps as much detail as its size can show and the surface keeps its overall brightness. A color map shared by materials with different detail settings takes the most common one.
 - Normal maps become flat and specular maps black. First, their information is baked into the color maps as cues that work under any lighting: recesses (mortar, cracks, seams) get darker and raised edges lighter, and raised edges on shiny parts get a highlight in the specular map's color, sharper where the specular map marks the part as glossy.
 - Maps' directional lightmaps (four coefficients per color channel, blended by the normal map) become plain ones, and their vertices lose tangents and binormals. With flat normal maps, both look the same.
-- Models keep only their finest level of detail, which is all the game draws with the community patch's `ForceMaxDetail`, and are simplified to a fixed geometric error: `--model-error` world units, 2 by default (0 keeps models as they are), divided by the largest scale the maps place a model at. First-person models aren't simplified: they're always close to the camera, and details like iron sights have to line up. Each part's error is also capped at a fraction of its width (`--model-part-error`, 0.2 by default), so small parts keep their shape. Texture coordinates count towards the error, so texture mapping doesn't stretch, and so do normals (`--model-normal-weight`, 0.5 by default), so curved shapes keep their shading; open borders are locked, so parts don't come apart; parts small enough to vanish are kept as they were; skinned models are simplified one bone at a time.
+- Models keep only their finest level of detail, which is all the game draws with the community patch's `ForceMaxDetail`.
 - WAVs are resampled to 22,050 Hz, and MP3s are re-encoded as mono at 22,050 Hz if `ffmpeg` is on the PATH.
 
 - Images drawn on screen (menus, fonts, the HUD, loading screens) lose their mip levels, and their materials sample them with linear filtering whatever `r_textureMode` says, so text and icons stay readable at any resolution. An image that's also used on 3D surfaces is left alone.
@@ -103,12 +103,6 @@ preset=crispy
 ```
 
 Anisotropic filtering then magnifies textures with point filtering instead: crisp texels up close, and no shimmer at a distance. This also covers materials that ask for anisotropic filtering themselves, like the Opel Blitz trucks, which otherwise look blurry. Pair it with `+set r_textureMode anisotropic +set r_anisotropy 16`, and `+set r_picmip_manual 1 +set r_picmip 0` so the game doesn't pick a lower texture quality on its own and halve the textures again.
-
-Model simplification uses [meshoptimizer](https://github.com/zeux/meshoptimizer) through a small helper, built with a 32-bit MinGW-w64 toolchain (it downloads meshoptimizer on first build):
-
-```
-simplify/build.sh
-```
 
 ### Checking a build in game
 

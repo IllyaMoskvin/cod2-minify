@@ -19,7 +19,3 @@ out/
 hook/build/
 hook/third_party/
 *.asi
-
-# Simplifier build outputs and downloaded sources
-simplify/build/
-simplify/third_party/
