@@ -12,7 +12,9 @@ The "crispy" profile:
             specular maps black and detail maps neutral gray, at 4 px,
             after their relief, shine and detail are baked into the color
             maps (see the bake module).
-  models    Each model keeps only its finest level of detail.
+  models    Each model keeps only its finest level of detail, and its
+            vertices lose their tangents and binormals: with flat normal
+            maps, they don't change the shading.
   maps      Directional lightmaps become plain ones, and vertices lose their
             tangents: with flat normal maps, both look the same.
   sounds    WAVs above 22,050 Hz are resampled to it; MP3s are re-encoded as
@@ -318,6 +320,42 @@ def single_lod(data: bytes) -> bytes | None:
     return (data[:27] + header + data[slots_end:collision_end] + data[lists[0][0]:lists[0][1]] + data[lists[-1][1]:])
 
 
+XMODELSURFS_VERSION = 20
+MODEL_VERTEX_TANGENTS = slice(24, 48)  # binormal, tangent: after the normal, color and texture coordinates
+
+
+def drop_model_tangents(data: bytes) -> bytes | None:
+    """Zero the binormals and tangents of a model's vertices (an xmodelsurfs file).
+
+    As for maps, the shaders only use them to bend the vertex normal by the
+    normal map, so with flat normal maps the shading is the same, and the
+    zeros compress far better.
+    """
+    if len(data) < 4 or struct.unpack_from("<H", data, 0)[0] != XMODELSURFS_VERSION:
+        return None
+    out = bytearray(data)
+    offset = 4
+    try:
+        for _ in range(struct.unpack_from("<H", data, 2)[0]):
+            _, vertex_count, triangle_count, bone = struct.unpack_from("<BHHh", data, offset)
+            offset += 7 + (2 if bone == -1 else 0)  # skinned surfaces: a count of extra bone weights
+            for _ in range(vertex_count):
+                # normal, color, texture coordinates, binormal, tangent; then (if skinned) weights and bone; then position
+                out[offset + MODEL_VERTEX_TANGENTS.start:offset + MODEL_VERTEX_TANGENTS.stop] = bytes(24)
+                offset += 48
+                weights = 0
+                if bone == -1:
+                    weights = data[offset]
+                    offset += 3
+                offset += 12
+                if weights:
+                    offset += 1 + 16 * weights
+            offset += 6 * triangle_count
+    except (struct.error, IndexError):
+        return None
+    return bytes(out) if offset == len(data) else None
+
+
 # Maps
 
 BSP_LIGHTMAPS = 1  # lump index
@@ -459,6 +497,7 @@ class Crispy:
     sound_rate: int = 22050
     single_lod: bool = True
     flat_maps: bool = True  # plain lightmaps, no vertex tangents
+    model_tangents: bool = False  # keep models' vertex tangents and binormals
     bakes: dict[str, Bake] = field(default_factory=dict)  # color map -> what to bake into it; see the bake module
     read: Callable[[str], bytes] | None = None  # reads source files, for baking
 
@@ -499,6 +538,8 @@ class Crispy:
             return cap_texture(data, side)
         if name.startswith("xmodel/") and self.single_lod:
             return single_lod(data)
+        if name.startswith("xmodelsurfs/") and not self.model_tangents:
+            return drop_model_tangents(data)
         if name.endswith(".d3dbsp") and self.flat_maps:
             flat = flatten_lightmaps(data)
             return drop_tangents(flat or data) or flat

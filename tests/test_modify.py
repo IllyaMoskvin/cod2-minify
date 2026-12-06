@@ -151,6 +151,21 @@ class ModelTest(unittest.TestCase):
     def test_single_lod_models_are_left_alone(self):
         self.assertIsNone(modify.single_lod(xmodel([(0.0, "a"), (0.0, ""), (0.0, ""), (0.0, "")], [["m"]])))
 
+    def test_drop_model_tangents_keeps_the_rest_of_each_vertex(self):
+        head = bytes(range(24))  # normal, color, texture coordinates
+        rigid = struct.pack("<BHHh", 0, 2, 1, 3) + (head + b"T" * 24 + b"P" * 12) * 2 + struct.pack("<3H", 0, 1, 1)
+        blended = head + b"T" * 24 + struct.pack("<BH", 1, 5) + b"P" * 12 + b"W" * 17
+        single = head + b"T" * 24 + struct.pack("<BH", 0, 6) + b"P" * 12
+        skinned = struct.pack("<BHHhH", 0, 2, 1, -1, 1) + blended + single + struct.pack("<3H", 0, 1, 1)
+        data = struct.pack("<HH", 20, 2) + rigid + skinned
+        out = modify.drop_model_tangents(data)
+        self.assertEqual(len(out), len(data))
+        self.assertEqual(out, data.replace(b"T" * 24, bytes(24)))
+
+    def test_drop_model_tangents_skips_what_it_cant_read(self):
+        self.assertIsNone(modify.drop_model_tangents(struct.pack("<HH", 19, 0)))
+        self.assertIsNone(modify.drop_model_tangents(struct.pack("<HH", 20, 1) + bytes(3)))
+
 
 class MapTest(unittest.TestCase):
     def setUp(self):

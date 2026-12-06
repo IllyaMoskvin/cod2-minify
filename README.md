@@ -86,7 +86,7 @@ hook/build/decode-check.exe build/main/*.iwd
 - Detail maps become neutral gray. First, each is baked into the color maps that use it, tiled at each material's own scale, so a color map keeps as much detail as its size can show and the surface keeps its overall brightness. A color map shared by materials with different detail settings takes the most common one.
 - Normal maps become flat and specular maps black. First, their information is baked into the color maps as cues that work under any lighting: recesses (mortar, cracks, seams) get darker and raised edges lighter, and raised edges on shiny parts get a highlight in the specular map's color, sharper where the specular map marks the part as glossy.
 - Maps' directional lightmaps (four coefficients per color channel, blended by the normal map) become plain ones, and their vertices lose tangents and binormals. With flat normal maps, both look the same.
-- Models keep only their finest level of detail, which is all the game draws with the community patch's `ForceMaxDetail`.
+- Models keep only their finest level of detail. The remaining one keeps the last one's distance, so models still fade out at the same range. Their vertices lose tangents and binormals, which only apply normal maps, so with flat normal maps the shading is the same.
 - WAVs are resampled to 22,050 Hz, and MP3s are re-encoded as mono at 22,050 Hz if `ffmpeg` is on the PATH.
 
 - Images drawn on screen (menus, fonts, the HUD, loading screens) lose their mip levels, and their materials sample them with linear filtering whatever `r_textureMode` says, so text and icons stay readable at any resolution. An image that's also used on 3D surfaces is left alone.
