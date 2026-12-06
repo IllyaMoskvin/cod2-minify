@@ -460,7 +460,9 @@ class Crispy:
     sound_rate: int = 22050
     single_lod: bool = True
     flat_maps: bool = True  # plain lightmaps, no vertex tangents
-    model_errors: dict[str, float] = field(default_factory=dict)  # xmodelsurfs -> error in world units
+    model_errors: dict[str, float] = field(default_factory=dict)  # xmodelsurfs -> error in its own units
+    model_part_error: float = 0.0  # cap on each part's error, as a fraction of its width
+    model_normal_weight: float = 0.0  # error per unit change of normal
     simplifier: object = None  # a models.Simplifier, when model_errors is set
     bakes: dict[str, Bake] = field(default_factory=dict)  # color map -> what to bake into it; see the bake module
     read: Callable[[str], bytes] | None = None  # reads source files, for baking
@@ -503,7 +505,8 @@ class Crispy:
                     return baked
             return cap_texture(data, side)
         if name in self.model_errors and self.simplifier:
-            simplified = self.simplifier.simplify_file(data, self.model_errors[name])
+            simplified = self.simplifier.simplify_file(data, self.model_errors[name], self.model_part_error,
+                                                       self.model_normal_weight)
             return simplified if len(simplified) < len(data) else None
         if name.startswith("xmodel/") and self.single_lod:
             return single_lod(data)

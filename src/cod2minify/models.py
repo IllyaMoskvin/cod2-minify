@@ -157,6 +157,18 @@ def texture_density(s: Surface, triangles: np.ndarray) -> float:
     return float(np.median(np.sqrt(texture_area[ok] / area[ok]))) if ok.any() else 0.0
 
 
+def part_width(positions: np.ndarray) -> float:
+    """The middle of a part's three extents along its principal axes.
+
+    Length would hide how thin a bar is, and thickness would protect flat
+    panels, which simplify fine.
+    """
+    centered = positions - positions.mean(axis=0)
+    axes = np.linalg.svd(centered, full_matrices=False)[2]
+    extents = np.sort(np.ptp(centered @ axes.T, axis=0))
+    return float(extents[-2]) if len(extents) >= 2 else 0.0
+
+
 def simplifier_path() -> Path:
     override = os.environ.get("COD2MINIFY_SIMPLIFY")
     return Path(override) if override else Path(__file__).resolve().parents[2] / "simplify" / "build" / "simplify.exe"
@@ -188,20 +200,33 @@ class Simplifier:
         count, _ = struct.unpack("<If", self._process.stdout.read(8))
         return np.frombuffer(self._process.stdout.read(4 * count), "<u4").astype(np.int64)
 
-    def simplify(self, s: Surface, error: float) -> Surface:
+    def simplify(self, s: Surface, error: float, part_error: float = 0.0, normal_weight: float = 0.0) -> Surface:
         """Simplify a surface to an absolute geometric error, in world units.
 
-        Texture coordinates count towards the error in world units (through
-        the surface's texture density), so texture mapping doesn't stretch.
-        Open borders are locked so parts don't come apart. Skinned surfaces
-        are simplified one bone at a time, since positions are bone-relative;
-        triangles spanning bones and vertices blended between bones stay.
+        meshoptimizer counts a change of 1 in a weighted attribute along an
+        edge of length d about like moving a vertex by d. Texture coordinates
+        are weighted by the surface's texture density, so a change counts as
+        how far the texture slides, in world units, times the edge's length:
+        texture mapping doesn't stretch, most strictly on long edges. Normals
+        count too, with normal_weight, so curved shapes keep their shading. On
+        a smooth curve, weight 1 makes the error about 8 times stricter:
+        normals turn by d / radius, while the surface only bulges by
+        d² / (8 radius).
+
+        part_error caps each part's error at that fraction of its width (see
+        part_width), so small parts keep their shape. Open borders are locked
+        so parts don't come apart. Skinned surfaces are simplified one bone at
+        a time, since positions are bone-relative; triangles spanning bones
+        and vertices blended between bones stay.
         """
         welded = weld(s)
         count = int(welded.max()) + 1 if len(welded) else 0
         first = np.zeros(count, np.int64)
         first[welded[::-1]] = np.arange(len(welded))[::-1]
         positions, coords = s.positions[first], s.coords[first]
+        normals = np.zeros((count, 3))
+        np.add.at(normals, welded, s.normals)
+        normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
         members: list[list[int]] = [[] for _ in range(count)]
         for v, w in enumerate(welded):
             members[w].append(v)
@@ -226,30 +251,47 @@ class Simplifier:
                 out.append(triangles)
                 continue
             density = texture_density(s, triangles)
-            new = self._run(positions, coords, [1 / density if density else 0.0] * 2, locked,
-                            welded[triangles].reshape(-1), error).reshape(-1, 3)
-            # Back to original records: per corner, the record whose normal best matches the new face.
-            p = positions[new]
-            face = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
-            face /= np.maximum(np.linalg.norm(face, axis=1, keepdims=True), 1e-12)
-            corners = np.zeros_like(new)
-            for t in range(len(new)):
-                for c in range(3):
-                    candidates = members[new[t, c]]
-                    corners[t, c] = candidates[int(np.argmax(s.normals[candidates] @ face[t]))]
-            # Parts small enough to collapse within the error would vanish; keep them as they were.
+            attributes, weights = coords, [1 / density if density else 0.0] * 2
+            if normal_weight:
+                attributes, weights = np.hstack([coords, normals]), weights + [normal_weight] * 3
             part = components(welded[triangles])
-            survived = np.zeros(part.max() + 1, bool)
-            index_part = dict(zip(welded[triangles].reshape(-1).tolist(), np.repeat(part, 3).tolist()))
-            for w in np.unique(new).tolist():
-                survived[index_part[w]] = True
-            out.append(corners)
-            if not survived.all():
-                out.append(triangles[~survived[part]])
+            caps = np.full(part.max() + 1, error)
+            if part_error:
+                for i in range(len(caps)):
+                    caps[i] = min(error, part_error * part_width(positions[np.unique(welded[triangles[part == i]])]))
+            # Parts at the full error go together; capped parts each go on their own.
+            batches = [(caps[part] >= error, error)] + [(part == i, caps[i]) for i in np.flatnonzero(caps < error)]
+            for chosen, limit in batches:
+                if not chosen.any():
+                    continue
+                indices = welded[triangles[chosen]]
+                used = np.unique(indices)
+                local = np.searchsorted(used, indices)
+                new = used[self._run(positions[used], attributes[used], weights, locked[used],
+                                     local.reshape(-1), limit)].reshape(-1, 3)
+                # Back to original records: per corner, the record whose normal best matches the new face.
+                p = positions[new]
+                face = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+                face /= np.maximum(np.linalg.norm(face, axis=1, keepdims=True), 1e-12)
+                corners = np.zeros_like(new)
+                for t in range(len(new)):
+                    for c in range(3):
+                        candidates = members[new[t, c]]
+                        corners[t, c] = candidates[int(np.argmax(s.normals[candidates] @ face[t]))]
+                # Parts small enough to collapse within the error would vanish; keep them as they were.
+                chosen_part = part[chosen]
+                survived = np.zeros(len(caps), bool)
+                index_part = dict(zip(indices.reshape(-1).tolist(), np.repeat(chosen_part, 3).tolist()))
+                for w in np.unique(new).tolist():
+                    survived[index_part[w]] = True
+                out.append(corners)
+                lost = ~survived[chosen_part]
+                if lost.any():
+                    out.append(triangles[chosen][lost])
         return compact(s, np.vstack(out) if out else s.triangles[:0])
 
-    def simplify_file(self, data: bytes, error: float) -> bytes:
-        return write([self.simplify(s, error) for s in read(data)])
+    def simplify_file(self, data: bytes, error: float, part_error: float = 0.0, normal_weight: float = 0.0) -> bytes:
+        return write([self.simplify(s, error, part_error, normal_weight) for s in read(data)])
 
     def close(self) -> None:
         self._process.stdin.close()
