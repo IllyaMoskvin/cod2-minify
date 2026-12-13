@@ -1,14 +1,14 @@
-"""What an overlay (custom maps, a mod) needs from the base game.
+"""What a mod needs from main.
 
-Analysis runs twice: once on the base archives alone, and once with the
-overlay on top. Every file the second run keeps falls into one of three
-groups:
+Analysis runs twice: once on main's archives alone, and once with the mod's
+archives on top (overlays, in the filesystem's terms). Every file the second
+run keeps falls into one of three groups:
 
-- provided: the overlay ships it,
-- covered: the base build already keeps it,
-- new: a base file the base build drops, which the overlay now needs.
+- provided: the mod ships it,
+- covered: a build of main alone already keeps it,
+- new: a file in main that a build of main alone drops, which the mod needs.
 
-References the overlay makes to files that exist nowhere are reported too.
+References the mod makes to files that exist nowhere are reported too.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ def compare(fs: FileSystem, result: Result, base_keep: set[str], base_unresolved
 
 def write(out: Path, fs: FileSystem, result: Result, comparison: Comparison) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    with open(out / "overlay.csv", "w", newline="", encoding="utf-8") as f:
+    with open(out / "mod.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow(["Group", "IWD", "Path", "Size", "Reason"])
         for group, keys in (("new", comparison.new), ("provided", comparison.provided), ("covered", comparison.covered)):
@@ -64,9 +64,9 @@ def summary(fs: FileSystem, comparison: Comparison) -> str:
     size = lambda keys: sum(fs.resolve(k).compressed_size for k in keys) / mib  # noqa: E731
     by_dir = Counter(k.split("/")[0] for k in comparison.new)
     lines = [
-        f"provided by the overlay: {len(comparison.provided)} files, {size(comparison.provided):.1f} MiB",
-        f"covered by the base build: {len(comparison.covered)} files",
-        f"new from the base game: {len(comparison.new)} files, {size(comparison.new):.1f} MiB"
+        f"provided by the mod: {len(comparison.provided)} files, {size(comparison.provided):.1f} MiB",
+        f"covered by main alone: {len(comparison.covered)} files",
+        f"needed from main: {len(comparison.new)} files, {size(comparison.new):.1f} MiB"
         + (f" ({', '.join(f'{d} {n}' for d, n in by_dir.most_common(6))})" if by_dir else ""),
         f"unresolved: {len(comparison.unresolved)}",
     ]

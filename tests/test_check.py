@@ -15,7 +15,7 @@ class CheckTest(unittest.TestCase):
         src.mkdir()
         source = helpers.make_archive(src, "iw_00.iwd", {"keep/me.txt": b"kept", "drop/me.bin": b"x" * 100})
         self.build = root / "build"
-        build_clear([source], self.build, {"keep/me.txt"})
+        build_clear([source], self.build / "main", {"keep/me.txt"})
         self.log = root / "console_mp.log"
 
     def tearDown(self):

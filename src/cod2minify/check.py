@@ -30,9 +30,9 @@ class Hit:
 
 
 def cleared_entries(build: Path) -> set[tuple[str, str]]:
-    """(archive, name) for every cleared entry in a build, lowercased."""
+    """(archive, name) for every cleared entry in an installation's main and mod folders, lowercased."""
     cleared = set()
-    for archive in archives_in(build):
+    for archive in [a for folder in sorted(build.iterdir()) if folder.is_dir() for a in archives_in(folder)]:
         with zipfile.ZipFile(archive) as z:
             for info in z.infolist():
                 if not info.is_dir() and info.compress_size == 0 and info.file_size > 0:
