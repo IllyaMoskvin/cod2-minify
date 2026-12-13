@@ -208,6 +208,7 @@ def plan_sizes(densities: dict[str, float], color_maps: dict[str, list[str]], si
 VIEWMODEL_SCALE = 2.0  # first-person models are seen up close
 CHARACTER_SCALE = 1.3  # so are characters: their textures round toward finer, within 0.92-1.84x the target
 LARGEST_BLOCK = 8
+BLOCK_FLOOR = 0.875  # blocks keep a part at least this dense, relative to the target
 
 
 def character_models(fs, keep: set[str]) -> set[str]:
@@ -253,10 +254,13 @@ def plan_blocks(uses: list[tuple[str, np.ndarray, np.ndarray]], color_maps: dict
                 scale: dict[str, float] | None = None, skip: set[str] = frozenset()) -> dict[str, np.ndarray]:
     """Blocks for the parts of resized textures that land too dense: texture -> k per texel at its new size.
 
-    Each island (triangles connected in texture space) gets the power of two
-    k that brings its median density closest to the target, as plan_sizes
-    does for whole textures, so a face doesn't mix block sizes. A texel takes
-    the smallest k of the triangles that cover it, and 0 where none do.
+    Each island (triangles connected in texture space) gets the largest
+    power of two k that keeps its median density at BLOCK_FLOOR times the
+    target or more, so a face doesn't mix block sizes. Rounding to the
+    nearest power, as plan_sizes does for whole textures, would halve parts
+    only slightly too dense, next to parts of the same model that stay. A
+    texel takes the smallest k of the triangles that cover it, and 0 where
+    none do.
 
     uses: (material, positions (n, 3, 3), coords (n, 3, 2), measured (n,))
     per model surface, at its least dense placement; unmeasured triangles
@@ -282,7 +286,7 @@ def plan_blocks(uses: list[tuple[str, np.ndarray, np.ndarray]], color_maps: dict
         for island in np.unique(islands[measured]):
             members = islands == island
             ratio = _weighted_median(density[members & measured], area[members & measured])
-            k[members] = min(2 ** int(np.floor(np.log2(max(ratio * 2 ** 0.5, 1)))), LARGEST_BLOCK)
+            k[members] = min(2 ** int(np.floor(np.log2(max(ratio / BLOCK_FLOOR, 1)))), LARGEST_BLOCK)
         by_texture[texture].append((st, k.astype(np.uint8)))
     out = {}
     for texture, parts in by_texture.items():

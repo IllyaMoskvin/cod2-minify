@@ -110,6 +110,8 @@ class DensityTest(unittest.TestCase):
         maps = {"images/a.iwi": ["a"]}
         even = [("a", corners, np.array([[[0, 0], [1, 0], [0, 1]]]), [True])]
         self.assertEqual(density.plan_blocks(even, maps, *sized, 1.0), {})
+        slightly = [("a", corners / 1.6, np.array([[[0, 0], [1, 0], [0, 1]]]), [True])]  # 2 x 2 would leave 0.8
+        self.assertEqual(density.plan_blocks(slightly, maps, *sized, 1.0), {})
         tiled = [("a", corners / 8, np.array([[[0, 0], [4, 0], [0, 4]]]), [True])]
         self.assertEqual(density.plan_blocks(tiled, maps, *sized, 1.0), {})
         dense = [("a", corners / 4, np.array([[[0, 0], [1, 0], [0, 1]]]), [True])]
