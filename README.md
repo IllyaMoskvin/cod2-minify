@@ -1,11 +1,13 @@
 # cod2-minify
 
-Shrinks a Call of Duty 2 (PC, v1.3) multiplayer installation down to what multiplayer can actually load. It reads your installation and writes a minified one elsewhere, with one of two presets:
+![Screenshot of the crispy build](docs/banner.png)
 
-- **Lossless** (the default): 627 MiB, down from 3.5 GiB. Files multiplayer never loads are cleared, and the rest are recompressed without changing their contents. It still plays with stock servers and clients, pure ones included.
-- **Crispy**: 175 MiB, small enough for a Mini CD. Lossy changes give the game the look of a late-90s shooter: low-resolution textures with crisp texels, bumps and highlights baked into the color, one level of detail per model, and 22 kHz sound. Everyone who plays together, the server included, needs the same build.
+Shrinks a Call of Duty 2 (PC, v1.3) multiplayer installation down to what multiplayer actually needs. It reads your installation and writes a minified one elsewhere, with one of two presets:
 
-[Call of Duty 2 multiplayer in 185 MiB](https://imoskvin.com/blog/cod2mp-one-cd/) explains how it works.
+- **Lossless** (default): 627 MiB, down from 3.5 GiB. Files multiplayer never loads are cleared, and the rest are recompressed without changing their contents. It still plays with stock servers and clients, pure ones included.
+- **Crispy**: 175 MiB, small enough for a [Mini CD](https://en.wikipedia.org/wiki/Mini_CD). Lossy changes give the game the look of a late-90s shooter: low-resolution textures with crisp texels, bumps and highlights baked into the color, one level of detail per model, and 22 kHz sound. Everyone who plays together, the server included, needs the same build.
+
+**Companion article:** [Call of Duty 2 multiplayer in 185 MiB](https://imoskvin.com/blog/cod2mp-one-cd/) explains how it works in detail.
 
 No game files are included. You need your own installed copy of the game, patched to v1.3.
 
@@ -23,9 +25,11 @@ You need Python 3.12 or later.
 
    With [uv](https://docs.astral.sh/uv/), `uv sync` does the same from `uv.lock`, and `uv run cod2minify` runs the tool.
 
-2. Download `cod2minify.asi` from the [latest release](https://github.com/IllyaMoskvin/cod2-minify/releases/latest) into `hook/build/`. This is the plugin that lets the game read the recompressed archives (see [Building the hook](#building-the-hook) to build it yourself).
+2. Download `cod2minify.asi` from the [latest release](https://github.com/IllyaMoskvin/cod2-minify/releases/latest) into `hook/build/`. This is the plugin that lets the game read the recompressed archives. (See [Building the hook](#building-the-hook) to build it yourself.)
 
-3. Optionally, put [ffmpeg](https://ffmpeg.org/) on your `PATH`. Crispy builds use it to re-encode MP3s; without it, MP3s are left as they are.
+3. Download [ddraw-Win32.zip](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/Win32-latest/ddraw-Win32.zip) from [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader). Builds don't include it: copy its `ddraw.dll` into each build, next to `CoD2MP_s.exe`, so the game loads `cod2minify.asi`.
+
+4. Optionally, put [ffmpeg](https://ffmpeg.org/) on your `PATH`. Crispy builds use it to re-encode MP3s; without it, MP3s are left as they are.
 
 ## Usage
 
@@ -48,7 +52,7 @@ Everything else is left out: PunkBuster, the docs, the singleplayer executable, 
 
 ### Playing
 
-The game loads `cod2minify.asi` through an ASI loader, such as [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader). The build doesn't include one: copy it into the build's folder, next to `CoD2MP_s.exe`. Servers need the same, since they read the same archives.
+Copy `ddraw.dll` (see [Installation](#installation)) into the build's folder, next to `CoD2MP_s.exe`. Servers need it too, since they read the same archives.
 
 Start a crispy build with `ZZZ_CRISPY.bat`. It passes these settings, plus any arguments you give it (e.g. `ZZZ_CRISPY.bat +connect 192.168.1.10`):
 
