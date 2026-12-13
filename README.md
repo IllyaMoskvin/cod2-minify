@@ -73,6 +73,8 @@ cod2minify build -i "C:\Games\COD2" -o "D:\COD2 lossless" --mod mymod --mod othe
 
 Each mod is analyzed on top of `main`, on its own, and the stock archives keep whatever `main` or any mod needs.
 
+With `sv_pure 1`, the game sends clients the checksums and names of every archive in one string of at most 1,024 characters. A mod with several archives can push it over, stock or minified, and clients then fail with "iwd sum/name mismatch". Fewer, larger archives or `sv_pure 0` avoid it.
+
 In lossless builds, custom archives and mods are copied as they are: they only decide what the stock archives keep. Servers offer them to players as downloads, and a stock client couldn't read a recompressed one. In crispy builds, they're cleared, recompressed and changed just like the stock archives.
 
 ## Playing with others
