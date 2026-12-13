@@ -150,6 +150,30 @@ class BakeTest(unittest.TestCase):
         self.assertEqual(modify._iwi_levels(baked)[1:3], (32, 32))
         self.assertNotEqual(baked, modify.cap_texture(self.color, 32))
 
+    def test_blocks_average_dense_parts(self):
+        rgba = np.zeros((16, 16, 4), np.uint8)
+        rgba[..., 3] = 255
+        rgba[::2, :, 0] = 255  # red stripes on every other row
+        blocks = np.zeros((16, 16), np.uint8)
+        blocks[:, :8] = 1
+        blocks[:, 8:] = 2
+        crispy = modify.Crispy({"images/face.iwi": {modify.SEMANTIC_COLOR}}, texture_blocks={"images/face.iwi": blocks})
+        image = bake.decode(0x0B, 16, 16, modify._iwi_levels(crispy("images/face.iwi", dxt_iwi(0x0B, rgba)))[3][0])
+        self.assertEqual(image[:2, 0, 0].tolist(), [255, 0])  # untouched stripes
+        self.assertLess(abs(int(image[0, 12, 0]) - 128), 8)  # 2 x 2 blocks of red and black
+        self.assertLess(abs(int(image[1, 12, 0]) - 128), 8)
+
+    def test_pixelate_keeps_tiles_with_finer_texels(self):
+        image = np.random.default_rng(0).random((8, 8, 4))
+        blocks = np.full((8, 8), 4, np.uint8)
+        blocks[0, 0] = 1  # one texel in the first 4 x 4 tile must stay
+        blocks[4:, :] = 0  # uncovered
+        out = bake.pixelate(image, blocks)
+        self.assertTrue(np.allclose(out[:2, :2], image[:2, :2]))  # its 2 x 2 tile too
+        self.assertTrue(np.allclose(out[2:4, 2:4], image[2:4, 2:4].mean((0, 1))))  # the rest of it in 2 x 2
+        self.assertTrue(np.allclose(out[:4, 4:], image[:4, 4:].mean((0, 1))))  # the next tile in 4 x 4
+        self.assertTrue(np.allclose(out[4:], image[4:]))
+
     def test_crispy_flattens_detail_maps(self):
         crispy = modify.Crispy({"images/grit.iwi": {modify.SEMANTIC_COLOR}}, flat_details={"images/grit.iwi"})
         flat = crispy("images/grit.iwi", dxt_iwi(0x0B, np.zeros((64, 64, 4), np.uint8)))

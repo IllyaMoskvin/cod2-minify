@@ -82,6 +82,44 @@ class DensityTest(unittest.TestCase):
         plan = density.plan_sizes({"gun": 1 / 128}, {"images/gun.iwi": ["gun"]}, sizes, 1.0, scale={"gun": 2.0})
         self.assertEqual(plan, {"images/gun.iwi": 256})
 
+    def test_dense_parts_of_a_texture_get_blocks(self):
+        # A 16 px atlas: the left half covers 8 x 16 units (1 texel per unit), the right half 2 x 4 (4 per unit).
+        arms = (np.array([[[0, 0, 0], [8, 0, 0], [0, 16, 0]], [[8, 0, 0], [8, 16, 0], [0, 16, 0]]], dtype=float),
+                np.array([[[0, 0], [0.5, 0], [0, 1]], [[0.5, 0], [0.5, 1], [0, 1]]]))
+        face = (arms[0] / 4, arms[1] + (0.5, 0))
+        rigid = np.ones(2, bool)
+        blocks = density.plan_blocks([("arms", *arms, rigid), ("face", *face, rigid)], {"images/atlas.iwi": ["arms", "face"]},
+                                     {"images/atlas.iwi": (16, 16)}, {"images/atlas.iwi": 16}, 1.0)
+        grid = blocks["images/atlas.iwi"]
+        self.assertEqual(grid.shape, (16, 16))
+        self.assertTrue((grid[:, :8] == 1).all())
+        self.assertTrue((grid[:, 8:] == 4).all())
+
+    def test_unmeasured_triangles_take_their_neighbors_blocks(self):
+        # The face's lower triangle spans bones: it takes the upper one's blocks.
+        corners = np.array([[[0, 0, 0], [4, 0, 0], [0, 4, 0]], [[4, 0, 0], [4, 4, 0], [0, 4, 0]]], dtype=float)
+        coords = np.array([[[0, 0], [1, 0], [0, 1]], [[1, 0], [1, 1], [0, 1]]])
+        maps, sized = {"images/a.iwi": ["face"]}, ({"images/a.iwi": (16, 16)}, {"images/a.iwi": 16})
+        grid = density.plan_blocks([("face", corners, coords, np.array([True, False]))], maps, *sized, 1.0)["images/a.iwi"]
+        self.assertTrue((grid == 4).all())
+        self.assertEqual(density.plan_blocks([("face", corners, coords, np.array([False, False]))], maps, *sized, 1.0), {})
+
+    def test_textures_without_dense_parts_or_that_repeat_get_no_blocks(self):
+        corners = np.array([[[0, 0, 0], [16, 0, 0], [0, 16, 0]]], dtype=float)
+        sized = ({"images/a.iwi": (16, 16)}, {"images/a.iwi": 16})
+        maps = {"images/a.iwi": ["a"]}
+        even = [("a", corners, np.array([[[0, 0], [1, 0], [0, 1]]]), [True])]
+        self.assertEqual(density.plan_blocks(even, maps, *sized, 1.0), {})
+        tiled = [("a", corners / 8, np.array([[[0, 0], [4, 0], [0, 4]]]), [True])]
+        self.assertEqual(density.plan_blocks(tiled, maps, *sized, 1.0), {})
+        dense = [("a", corners / 4, np.array([[[0, 0], [1, 0], [0, 1]]]), [True])]
+        self.assertEqual(density.plan_blocks(dense, maps, *sized, 1.0, skip={"images/a.iwi"}), {})
+
+    def test_built_size_keeps_dxt_minimum(self):
+        self.assertEqual(density.built_size(2048, 1024, 256), (256, 128))
+        self.assertEqual(density.built_size(64, 8, 4), (32, 4))
+        self.assertEqual(density.built_size(64, 4, 4), (64, 4))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,8 @@ The "crispy" profile:
   textures  World and model textures, found through the materials that use
             them. Color maps lose mip levels until one texel covers about the
             same world size everywhere (see the density module), or above
-            256 px where that can't be measured. Normal maps become flat,
+            256 px where that can't be measured; parts of model textures
+            that stay denser are averaged into blocks of texels. Normal maps become flat,
             specular maps black and detail maps neutral gray, at 4 px,
             after their relief, shine and detail are baked into the color
             maps (see the bake module).
@@ -38,6 +39,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
+    import numpy as np
+
     from cod2minify.bake import Bake
 
 IWI_HEADER = 0x1C
@@ -493,6 +496,7 @@ class Crispy:
     roles: dict[str, set[int]] = field(default_factory=dict)
     flat_details: set[str] = field(default_factory=set)  # detail maps, made neutral once baked into color maps
     texture_sides: dict[str, int] = field(default_factory=dict)  # from texel density; see the density module
+    texture_blocks: dict[str, np.ndarray] = field(default_factory=dict)  # likewise: block size per texel
     texture_cap: int = 256
     sound_rate: int = 22050
     single_lod: bool = True
@@ -503,7 +507,7 @@ class Crispy:
 
     def memory_estimate(self, name: str, size: int) -> int:
         """Rough peak memory to modify a file of this uncompressed size, for scheduling."""
-        if name in self.bakes:
+        if name in self.bakes or name in self.texture_blocks:
             return 450 * size  # full-size float images of the color, normal, specular and detail maps
         if name.endswith(".d3dbsp"):
             return 4 * size
@@ -528,11 +532,13 @@ class Crispy:
             if name in self.flat_details:
                 return solid_texture(data, NEUTRAL_DETAIL)
             side = self.texture_sides.get(name) or self.texture_cap
-            if name in self.bakes and self.read:
-                from cod2minify.bake import bake_color
-                bake = self.bakes[name]
+            blocks = self.texture_blocks.get(name)
+            if (name in self.bakes and self.read) or blocks is not None:
+                from cod2minify.bake import Bake, bake_color
+                bake = self.bakes.get(name, Bake()) if self.read else Bake()
                 baked = bake_color(data, side, *(self.read(image) if image else None
-                                                 for image in (bake.normal, bake.spec, bake.detail)), bake.scale)
+                                                 for image in (bake.normal, bake.spec, bake.detail)), bake.scale,
+                                   blocks=blocks)
                 if baked is not None:
                     return baked
             return cap_texture(data, side)

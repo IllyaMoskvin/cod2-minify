@@ -27,7 +27,9 @@ most common setting. Detail scales must be whole numbers, so the tiled detail
 map lines up where the color map repeats; the few others lose their detail.
 
 The baked texture is built at full size, then shrunk to the size the rest of
-the profile picks with 2x2 averages, like the game's own mip levels.
+the profile picks with 2x2 averages, like the game's own mip levels. Parts
+that the density module finds too dense are then averaged into blocks; such
+textures are re-encoded even when there's nothing to bake.
 """
 
 from __future__ import annotations
@@ -81,14 +83,17 @@ def bake_sources(materials: list[bytes], exists) -> dict[str, Bake]:
 
 
 def bake_color(color: bytes, side: int, normal: bytes | None = None, spec: bytes | None = None,
-               detail: bytes | None = None, scale: tuple[float, float] | None = None) -> bytes | None:
-    """The color map with detail, relief and glints baked in, at most side px on each side, or None to leave it alone."""
+               detail: bytes | None = None, scale: tuple[float, float] | None = None, blocks=None) -> bytes | None:
+    """The color map with detail, relief and glints baked in, at most side px on each side, or None to leave it alone.
+
+    blocks: the largest k x k block per texel at the new size (see density.plan_blocks).
+    """
     import numpy as np
 
     parsed = _iwi_levels(color)
     normal_image = _full_size(normal) if normal else None
     detail_image = _full_size(detail) if detail and scale else None
-    if not parsed or (normal_image is None and detail_image is None):
+    if not parsed or (normal_image is None and detail_image is None and blocks is None):
         return None
     fmt, width, height, levels = parsed
     image = decode(fmt, width, height, levels[0]).astype(np.float64) / 255
@@ -111,6 +116,8 @@ def bake_color(color: bytes, side: int, normal: bytes | None = None, spec: bytes
     # Shrink like cap_texture: halve while above side, keeping DXT's 4 px minimum.
     while max(image.shape[:2]) > side and min(image.shape[:2]) >= 8:
         image = _halve(image)
+    if blocks is not None and blocks.shape == image.shape[:2]:
+        image = pixelate(image, blocks)
     out_height, out_width = image.shape[:2]
     out = []
     while True:
@@ -119,6 +126,24 @@ def bake_color(color: bytes, side: int, normal: bytes | None = None, spec: bytes
             break
         image = _halve(image)
     return _write_iwi(color, out_width, out_height, out)
+
+
+def pixelate(image, blocks):
+    """The image with aligned k x k tiles averaged wherever every texel that blocks covers (nonzero) allows k."""
+    import numpy as np
+
+    height, width = blocks.shape
+    allowed = np.where(blocks == 0, 255, blocks)
+    k = 2
+    while k <= blocks.max() and height % k == 0 and width % k == 0:
+        tiles = allowed.reshape(height // k, k, width // k, k)
+        covered = (blocks.reshape(tiles.shape) > 0).any(axis=(1, 3))
+        mask = covered & (tiles.min(axis=(1, 3)) >= k)
+        averaged = image.reshape(height // k, k, width // k, k, -1).mean(axis=(1, 3))
+        expand = np.repeat(np.repeat(mask, k, 0), k, 1)
+        image = np.where(expand[..., None], np.repeat(np.repeat(averaged, k, 0), k, 1), image)
+        k *= 2
+    return image
 
 
 def curvature(normal):

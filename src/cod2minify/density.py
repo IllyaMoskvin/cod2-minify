@@ -13,10 +13,17 @@ is measured at each scale it's placed at, weighted by how often.
 Positions in skinned models are relative to each vertex's bone. Bones move
 rigidly, so triangles whose vertices share a bone keep their true area;
 the others are skipped.
+
+Model textures are often atlases whose parts the artists mapped at different
+densities: a face gets more texels per unit than the arms in the same
+texture. One size can't suit both, so once a texture is sized for its least
+dense part, the denser parts are averaged into k x k blocks of texels, which
+look like a smaller texture with point sampling.
 """
 
 from __future__ import annotations
 
+import re
 import struct
 from collections import Counter, defaultdict
 
@@ -62,6 +69,12 @@ class Samples:
             cumulative = np.cumsum(a[order])
             out[material] = float(d[order][np.searchsorted(cumulative, cumulative[-1] / 2)])
         return out
+
+
+def world_materials(data: bytes) -> set[str]:
+    """The materials a map's surfaces use."""
+    size, at = struct.unpack_from("<II", data, 8)
+    return {data[at + 72 * i:at + 72 * i + 64].split(b"\0")[0].decode("latin-1").lower() for i in range(size // 72)}
 
 
 def add_bsp(samples: Samples, data: bytes) -> None:
@@ -133,18 +146,23 @@ def xmodel_lods(data: bytes) -> list[tuple[str, list[str]]]:
     return out
 
 
-def add_model(samples: Samples, xmodel: bytes, surfaces: bytes, scales: dict[float, int] | None = None) -> None:
+def add_model(samples: Samples, xmodel: bytes, surfaces: bytes,
+              scales: dict[float, int] | None = None) -> list[tuple[str, np.ndarray, np.ndarray, np.ndarray]]:
     """The finest level of detail of a model, by material.
 
     scales: scale -> how many times the model is placed at it (default: once at its own size).
+    Returns each surface's (material, positions, coords, rigid) at its largest scale, for plan_blocks.
     """
     lods = xmodel_lods(xmodel)
     if not lods:
-        return
+        return []
+    uses = []
     for (coords, positions, bones, triangles), material in zip(read_surfaces(surfaces), lods[0][1]):
         rigid = (bones[triangles[:, 0]] == bones[triangles[:, 1]]) & (bones[triangles[:, 1]] == bones[triangles[:, 2]])
         for scale, count in (scales or {1.0: 1}).items():
             samples.add(material, positions[triangles[rigid]] * scale, coords[triangles[rigid]], count)
+        uses.append((material.lower(), positions[triangles] * max(scales or [1.0]), coords[triangles], rigid))
+    return uses
 
 
 def placed_scales(bsp: bytes, into: dict[str, Counter]) -> None:
@@ -188,23 +206,168 @@ def plan_sizes(densities: dict[str, float], color_maps: dict[str, list[str]], si
 
 
 VIEWMODEL_SCALE = 2.0  # first-person models are seen up close
+CHARACTER_SCALE = 1.3  # so are characters: their textures round toward finer, within 0.92-1.84x the target
+LARGEST_BLOCK = 8
 
 
-def plan_for(fs, keep: set[str], target: float) -> dict[str, int]:
-    """plan_sizes for every color map used by the kept maps and models.
+def character_models(fs, keep: set[str]) -> set[str]:
+    """xmodels that kept character scripts set or attach, directly or through xmodelalias scripts."""
+    def models(text: str) -> set[str]:
+        return {m.lower() for m in re.findall(r'"(xmodel/[^"]+)"', text)}
 
-    Materials on first-person models (xmodel/viewmodel_*) get twice the target.
+    out = set()
+    for name in sorted(keep):
+        if name.startswith("character/") and name.endswith(".gsc") and name in fs:
+            text = fs.read(name).decode("latin-1")
+            out |= models(text)
+            for alias in re.findall(r"xmodelalias[\\/](\w+)::", text):
+                path = f"xmodelalias/{alias.lower()}.gsc"
+                if path in fs:
+                    out |= models(fs.read(path).decode("latin-1"))
+    return out
+
+
+def built_size(width: int, height: int, side: int) -> tuple[int, int]:
+    """A texture's size once halved to side, keeping DXT's 4 px minimum, as bake_color does."""
+    while max(width, height) > side and min(width, height) >= 8:
+        width, height = width // 2, height // 2
+    return width, height
+
+
+def _rasterize(grid: np.ndarray, corners: np.ndarray, value: int) -> None:
+    """Lowers grid to value at the texel centers inside a triangle (corners in texels), wrapping at the edges."""
+    lo = np.floor(corners.min(0) - 0.5).astype(int)
+    hi = np.ceil(corners.max(0) - 0.5).astype(int)
+    x, y = np.meshgrid(np.arange(lo[0], hi[0] + 1) + 0.5, np.arange(lo[1], hi[1] + 1) + 0.5)
+    (ax, ay), (bx, by), (cx, cy) = corners
+    edges = [(bx - ax) * (y - ay) - (by - ay) * (x - ax),
+             (cx - bx) * (y - by) - (cy - by) * (x - bx),
+             (ax - cx) * (y - cy) - (ay - cy) * (x - cx)]
+    inside = (np.minimum.reduce(edges) >= 0) | (np.maximum.reduce(edges) <= 0)
+    rows, cols = np.floor(y[inside]).astype(int) % grid.shape[0], np.floor(x[inside]).astype(int) % grid.shape[1]
+    np.minimum.at(grid, (rows, cols), value)
+
+
+def plan_blocks(uses: list[tuple[str, np.ndarray, np.ndarray]], color_maps: dict[str, list[str]],
+                sizes: dict[str, tuple[int, int]], sides: dict[str, int], target: float,
+                scale: dict[str, float] | None = None, skip: set[str] = frozenset()) -> dict[str, np.ndarray]:
+    """Blocks for the parts of resized textures that land too dense: texture -> k per texel at its new size.
+
+    Each island (triangles connected in texture space) gets the power of two
+    k that brings its median density closest to the target, as plan_sizes
+    does for whole textures, so a face doesn't mix block sizes. A texel takes
+    the smallest k of the triangles that cover it, and 0 where none do.
+
+    uses: (material, positions (n, 3, 3), coords (n, 3, 2), measured (n,))
+    per model surface, at its least dense placement; unmeasured triangles
+    take their neighbors' blocks. Textures in skip, and textures that a
+    triangle repeats across, get no blocks.
+    """
+    scale = scale or {}
+    material_maps = {m: texture for texture, materials in color_maps.items() for m in materials}
+    by_texture: dict[str, list[tuple[np.ndarray, np.ndarray]]] = defaultdict(list)
+    for material, positions, coords, measured in uses:
+        texture = material_maps.get(material)
+        if texture not in sides or texture not in sizes or texture in skip or not len(positions):
+            continue
+        width, height = built_size(*sizes[texture], sides[texture])
+        p, st = positions.astype(np.float64), coords.astype(np.float64) * (width, height)
+        area = 0.5 * np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1)
+        e1, e2 = st[:, 1] - st[:, 0], st[:, 2] - st[:, 0]
+        texels = 0.5 * np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0])
+        density = np.sqrt(texels / np.maximum(area, 1e-9)) / (target * scale.get(material, 1.0))
+        measured = np.asarray(measured) & (area > 1e-4) & (texels > 0)
+        islands = _islands(coords)
+        k = np.full(len(st), _UNKNOWN)
+        for island in np.unique(islands[measured]):
+            members = islands == island
+            ratio = _weighted_median(density[members & measured], area[members & measured])
+            k[members] = min(2 ** int(np.floor(np.log2(max(ratio * 2 ** 0.5, 1)))), LARGEST_BLOCK)
+        by_texture[texture].append((st, k.astype(np.uint8)))
+    out = {}
+    for texture, parts in by_texture.items():
+        if all(((k == 1) | (k == _UNKNOWN)).all() for _, k in parts):
+            continue
+        width, height = built_size(*sizes[texture], sides[texture])
+        if any((np.ptp(corners, axis=1) > (width, height)).any() for corners, _ in parts):
+            continue  # repeats: one texel stands for several places
+        grid = np.full((height, width), _UNCOVERED, np.uint8)
+        for corners, k in parts:
+            for triangle, value in zip(corners, k):
+                _rasterize(grid, triangle, value)
+        _fill_unknown(grid)
+        grid[grid == _UNCOVERED] = 0
+        if (grid > 1).any():
+            out[texture] = grid
+    return out
+
+
+_UNKNOWN, _UNCOVERED = 254, 255
+
+
+def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
+    order = np.argsort(values)
+    cumulative = np.cumsum(weights[order])
+    return float(values[order][np.searchsorted(cumulative, cumulative[-1] / 2)])
+
+
+def _islands(coords: np.ndarray) -> np.ndarray:
+    """A label per triangle: triangles that share a corner in texture space are in the same island."""
+    parent = list(range(len(coords)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    first: dict[tuple, int] = {}
+    for i, triangle in enumerate(np.round(np.asarray(coords, np.float64), 5)):
+        for corner in map(tuple, triangle):
+            j = first.setdefault(corner, i)
+            parent[root(i)] = root(j)
+    return np.array([root(i) for i in range(len(coords))])
+
+
+def _fill_unknown(grid: np.ndarray) -> None:
+    """Gives texels of unmeasured triangles the smallest block of their measured neighbors, spreading inward.
+
+    Triangles across bones can't be measured: the eyelids and lips of a face
+    get the face's blocks. Texels with no measured texel nearby get none.
+    """
+    unknown = grid == _UNKNOWN
+    while unknown.any():
+        known = np.where(grid >= _UNKNOWN, _UNCOVERED, grid)
+        nearest = np.minimum.reduce([np.roll(known, shift, axis) for shift in (1, -1) for axis in (0, 1)])
+        fill = unknown & (nearest < _UNCOVERED)
+        if not fill.any():
+            break
+        grid[fill] = nearest[fill]
+        unknown &= ~fill
+    grid[unknown] = 1
+
+
+def plan_for(fs, keep: set[str], target: float) -> tuple[dict[str, int], dict[str, np.ndarray]]:
+    """plan_sizes and plan_blocks for every color map used by the kept maps and models.
+
+    Materials on first-person models (xmodel/viewmodel_*) get twice the
+    target, and those on characters 1.3 times. Textures that maps use
+    directly repeat across surfaces, so they get no blocks.
     """
     from cod2minify.modify import material_textures, texture_size
 
     samples = Samples()
     scale: dict[str, float] = {}
     placed: dict[str, Counter] = defaultdict(Counter)
+    world: set[str] = set()
     for name in sorted(keep):
         if name.startswith("maps/mp/") and name.endswith(".d3dbsp"):
             data = fs.read(name)
             add_bsp(samples, data)
             placed_scales(data, placed)
+            world |= world_materials(data)
+    characters = character_models(fs, keep)
+    uses = []
     for name in sorted(keep):
         if name.startswith("xmodel/") and name in fs:
             data = fs.read(name)
@@ -214,9 +377,11 @@ def plan_for(fs, keep: set[str], target: float) -> dict[str, int]:
                 continue
             surfaces = f"xmodelsurfs/{lods[0][0].lower()}" if lods else None
             if surfaces in keep and surfaces in fs:
-                add_model(samples, data, fs.read(surfaces), placed.get(name.lower()))
+                uses += add_model(samples, data, fs.read(surfaces), placed.get(name.lower()))
                 if name.startswith("xmodel/viewmodel_"):
                     scale.update((m.lower(), VIEWMODEL_SCALE) for m in lods[0][1])
+                elif name.lower() in characters:
+                    scale.update((m.lower(), max(scale.get(m.lower(), 1.0), CHARACTER_SCALE)) for m in lods[0][1])
     densities = samples.medians()
     color_maps: dict[str, list[str]] = defaultdict(list)
     for material in densities:
@@ -229,4 +394,6 @@ def plan_for(fs, keep: set[str], target: float) -> dict[str, int]:
         data = fs.read(image) if image in fs else b""
         if texture_size(data) and data[5] != 5:  # skies stay as they are
             sizes[image] = struct.unpack_from("<HH", data, 6)
-    return plan_sizes(densities, color_maps, sizes, target, scale=scale)
+    sides = plan_sizes(densities, color_maps, sizes, target, scale=scale)
+    tiled = {texture for texture, materials in color_maps.items() if world & set(materials)}
+    return sides, plan_blocks(uses, color_maps, sizes, sides, target, scale, tiled)

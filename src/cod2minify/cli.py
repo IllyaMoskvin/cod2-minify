@@ -89,7 +89,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     if args.modify == "crispy":
         materials = [fs.read(name) for name in sorted(keep) if is_material(name)]
         crispy = Crispy(texture_roles(materials))
-        crispy.texture_sides = density.plan_for(fs, keep, args.texel_density)
+        crispy.texture_sides, crispy.texture_blocks = density.plan_for(fs, keep, args.texel_density)
         crispy.flat_details = detail_maps(materials)
         crispy.bakes = bake_sources(materials, fs.__contains__)
         crispy.read = fs.read
