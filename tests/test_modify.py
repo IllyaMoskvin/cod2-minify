@@ -168,12 +168,6 @@ class ModelTest(unittest.TestCase):
 
 
 class MapTest(unittest.TestCase):
-    def setUp(self):
-        try:
-            import numpy  # noqa: F401
-        except ImportError:
-            self.skipTest("numpy isn't installed")
-
     def test_flatten_lightmaps_blends_coefficients(self):
         page = bytearray(modify.LIGHTMAP_PAGE)
         page[0:4] = bytes([200, 10, 10, 10])  # first red texel
@@ -202,12 +196,6 @@ class MapTest(unittest.TestCase):
 
 
 class SoundTest(unittest.TestCase):
-    def setUp(self):
-        try:
-            import numpy, soxr  # noqa: F401
-        except ImportError:
-            self.skipTest("numpy or soxr isn't installed")
-
     def test_resample_scales_rate_and_cue_points(self):
         fmt = struct.pack("<HHIIHH", 1, 1, 44100, 88200, 2, 16)
         cue = struct.pack("<I", 1) + struct.pack("<II4sIII", 1, 4410, b"data", 0, 0, 4410)

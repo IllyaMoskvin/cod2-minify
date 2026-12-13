@@ -291,7 +291,7 @@ def encode(fmt: int, rgba) -> bytes:
         from quicktex.s3tc.bc1 import BC1Encoder
         from quicktex.s3tc.bc3 import BC3Encoder
     except ImportError as e:
-        raise SystemExit("baking textures needs the quicktex package: python -m pip install -e .[modify]") from e
+        raise SystemExit("baking textures needs the quicktex package: python -m pip install -e .") from e
 
     height, width = rgba.shape[:2]
     rgba = np.pad(rgba, ((0, -height % 4), (0, -width % 4), (0, 0)), mode="edge")

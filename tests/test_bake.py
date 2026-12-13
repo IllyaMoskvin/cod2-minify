@@ -1,4 +1,3 @@
-import importlib.util
 import struct
 import unittest
 
@@ -6,8 +5,6 @@ import helpers  # noqa: F401  (puts src on the path)
 import numpy as np
 
 from cod2minify import bake, modify
-
-HAS_QUICKTEX = importlib.util.find_spec("quicktex") is not None
 
 
 def dxt_iwi(fmt: int, rgba: np.ndarray) -> bytes:
@@ -106,7 +103,6 @@ class TileTest(unittest.TestCase):
         self.assertEqual(tiled[:, 0, 0].tolist(), [0, 0, 0, 0, 1, 1, 1, 1] * 2)  # coarse detail repeats as is
 
 
-@unittest.skipUnless(HAS_QUICKTEX, "quicktex isn't installed")
 class BakeTest(unittest.TestCase):
     def setUp(self):
         self.color = dxt_iwi(0x0B, np.full((64, 64, 4), [128, 128, 128, 255], np.uint8))

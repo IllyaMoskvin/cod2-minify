@@ -1,4 +1,3 @@
-import importlib.util
 import tempfile
 import time
 import unittest
@@ -7,8 +6,6 @@ from pathlib import Path
 import helpers
 from cod2minify import schedule
 from cod2minify.build import build_clear
-
-HAS_ZSTD = importlib.util.find_spec("zstandard") is not None
 
 
 def slow_square(x: int, delay: float) -> int:
@@ -57,7 +54,6 @@ class ParallelBuildTest(unittest.TestCase):
             files["drop/me.bin"] = b"x" * 5000
             archive = helpers.make_archive(root / "src", "iw_00.iwd", files)
             keep = {n for n in files if n.startswith("keep/")}
-            profile = "zstd" if HAS_ZSTD else None
-            build_clear([archive], root / "one", keep, profile=profile, modify=shout, jobs=1)
-            build_clear([archive], root / "four", keep, profile=profile, modify=shout, jobs=4)
+            build_clear([archive], root / "one", keep, profile="zstd", modify=shout, jobs=1)
+            build_clear([archive], root / "four", keep, profile="zstd", modify=shout, jobs=4)
             self.assertEqual((root / "one" / "iw_00.iwd").read_bytes(), (root / "four" / "iw_00.iwd").read_bytes())

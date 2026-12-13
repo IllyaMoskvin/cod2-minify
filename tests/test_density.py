@@ -2,11 +2,10 @@ import collections
 import struct
 import unittest
 
-try:
-    import numpy as np
-    from cod2minify import density
-except ImportError:
-    np = None
+import helpers  # noqa: F401  (puts src on the path)
+import numpy as np
+
+from cod2minify import density
 
 
 def surfaces(corners, coords) -> bytes:
@@ -25,7 +24,6 @@ def bsp(entities: str) -> bytes:
     return b"IBSP" + struct.pack("<I", 4) + b"".join(struct.pack("<II", *lump) for lump in lumps) + text
 
 
-@unittest.skipIf(np is None, "numpy isn't installed")
 class DensityTest(unittest.TestCase):
     def test_density_is_texture_units_per_world_unit(self):
         samples = density.Samples()

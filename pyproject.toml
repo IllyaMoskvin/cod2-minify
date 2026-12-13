@@ -5,11 +5,7 @@ description = "Shrink a Call of Duty 2 multiplayer install to the assets it can 
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
-dependencies = []
-
-[project.optional-dependencies]
-compress = ["zstandard", "numpy", "soundfile"]
-modify = ["numpy", "soxr", "quicktex"]
+dependencies = ["numpy", "quicktex", "soundfile", "soxr", "zstandard"]
 
 [project.scripts]
 cod2minify = "cod2minify.cli:main"

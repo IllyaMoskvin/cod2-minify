@@ -27,11 +27,12 @@ DXT_BLOCK = {0x0B: 8, 0x0C: 16, 0x0D: 16}  # IWI format byte -> bytes per 4x4 bl
 IWI_HEADER = 0x1C
 
 
-def _need(module: str, extra: str):
+def _need(module: str):
+    """A dependency, imported when a codec first needs it."""
     try:
         return __import__(module)
     except ImportError as e:
-        raise SystemExit(f"this codec needs the {module} package: python -m pip install -e .[{extra}]") from e
+        raise SystemExit(f"this codec needs the {module} package: python -m pip install -e .") from e
 
 
 # zstd
@@ -42,14 +43,14 @@ _zstd_c = _zstd_d = None
 def zstd_encode(raw: bytes) -> bytes:
     global _zstd_c
     if _zstd_c is None:
-        _zstd_c = _need("zstandard", "compress").ZstdCompressor(level=19)
+        _zstd_c = _need("zstandard").ZstdCompressor(level=19)
     return _zstd_c.compress(raw)
 
 
 def zstd_decode(data: bytes, size: int) -> bytes:
     global _zstd_d
     if _zstd_d is None:
-        _zstd_d = _need("zstandard", "compress").ZstdDecompressor()
+        _zstd_d = _need("zstandard").ZstdDecompressor()
     return _zstd_d.decompress(data, max_output_size=size)
 
 
@@ -93,7 +94,7 @@ def dxt_split(raw: bytes) -> bytes | None:
     """Group each DXT block's fields into separate streams, or None if not DXT."""
     if len(raw) < IWI_HEADER or raw[:3] != b"IWi" or raw[4] not in DXT_BLOCK:
         return None
-    np = _need("numpy", "compress")
+    np = _need("numpy")
     block = DXT_BLOCK[raw[4]]
     body = raw[IWI_HEADER:]
     count = len(body) // block
@@ -103,7 +104,7 @@ def dxt_split(raw: bytes) -> bytes | None:
 
 
 def dxt_join(data: bytes) -> bytes:
-    np = _need("numpy", "compress")
+    np = _need("numpy")
     block = DXT_BLOCK[data[4]]
     body = data[IWI_HEADER:]
     count = len(body) // block
@@ -150,8 +151,8 @@ def flac_wav_encode(raw: bytes) -> bytes | None:
     found = _wav_samples(raw)
     if not found:
         return None
-    sf = _need("soundfile", "compress")
-    np = _need("numpy", "compress")
+    sf = _need("soundfile")
+    np = _need("numpy")
     channels, rate, start, length = found
     if length == 0 or rate > 655350:
         return None
@@ -163,7 +164,7 @@ def flac_wav_encode(raw: bytes) -> bytes | None:
 
 
 def flac_wav_decode(data: bytes, size: int) -> bytes:
-    sf = _need("soundfile", "compress")
+    sf = _need("soundfile")
     prefix_length, = struct.unpack_from("<I", data, 0)
     prefix = data[4:4 + prefix_length]
     offset = 4 + prefix_length
